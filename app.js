@@ -250,11 +250,14 @@ const EDITABLE = ['name', 'tipo', 'hace', 'rubro', 'phone', 'web', 'social', 'ad
 function correct(s) {
   const e = editOf(s.src); if (!e && !s.raw) return s;
   s.raw ||= Object.fromEntries(EDITABLE.map(k => [k, s[k]])); for (const k of EDITABLE) s[k] = e ? e[k] || '' : s.raw[k];
-  if (!e) delete s.raw; return s;
+  s.gone = !!e?.gone; if (!e) delete s.raw; return s;
 }
-let corrected = '';
+// Arma la ficha de un negocio solo con lo que guardó el equipo.
+const shopOf = e => ({ ...Object.fromEntries(EDITABLE.map(k => [k, e[k] || ''])), src: e.id, lat: e.lat, lng: e.lng, email: '', own: !!e.own, gone: !!e.gone });
+let corrected = '', ownShops = []; // ownShops: los que agregó el equipo porque no estaban en los datos públicos
 function applyEdits() {
   const now = JSON.stringify(data.edits); if (now === corrected) return; corrected = now;
+  ownShops = data.edits.filter(e => e.own).map(shopOf);
   for (const l of [...shopsAll.values(), ...[...houses.values()].map(h => h.shops || []), route?.stops || []]) l.forEach(correct);
   if (route) save('route', route);
 }
@@ -275,7 +278,7 @@ function find(at) {
 }
 const plain = plainText;
 // Negocios públicos cerca de un punto; si se escribe un nombre, busca más lejos.
-const suggest = (at, text) => [...houses.values()].flatMap(h => h.shops || []).map(s => [dist(at, s), s])
+const suggest = (at, text) => [...[...houses.values()].flatMap(h => h.shops || []), ...ownShops].filter(s => !s.gone).map(s => [dist(at, s), s])
   .filter(([d, s]) => text.trim().length > 1 ? d < 400 && plain(s.name).includes(plain(text.trim())) : d < 40).sort((a, b) => a[0] - b[0]).slice(0, 5);
 let dirty = false; // hay texto sin guardar en el panel
 const leave = () => !dirty || confirm('¿Descartar lo que escribiste?');
@@ -487,7 +490,9 @@ async function zones(path = []) {
 /* ---------- prospectos: negocios de nuestros rubros que faltan visitar ---------- */
 const shopsAll = new Map();
 let pros = { on: true, rubro: '', web: '', sort: 'best', ...load('pros', {}) }; if (!pros.v) Object.assign(pros, { rubro: '', v: 2 }); // el equipo visita todos los rubros
-const shopBy = id => { for (const l of shopsAll.values()) { const s = l.find(x => x.src === id); if (s) return s; } return route?.stops.find(x => x.src === id); };
+// Negocios cargados alrededor, más los que agregó el equipo cerca; sin los que ya no existen.
+const allShops = () => { const c = map.getCenter(); return [...[...shopsAll.values()].flat(), ...ownShops.filter(s => dist(s, c) < 12000)].filter(s => !s.gone); };
+const shopBy = id => { const mine = ownShops.find(x => x.src === id); if (mine) return mine; for (const l of shopsAll.values()) { const s = l.find(x => x.src === id); if (s) return s; } return route?.stops.find(x => x.src === id); };
 const webState = s => s.web ? ['web', 'Con web'] : s.social ? ['soc', 'Solo redes'] : ['none', 'Sin web conocida'];
 const rubroBy = key => RUBROS.find(r => r.key === key);
 // Qué tan buen prospecto es, hasta 75. Redes sin web vale más: está activo y le falta justo lo que vendemos.
@@ -511,7 +516,7 @@ const base = () => { const c = map.getCenter(); return me && dist(me, c) < 15000
 const seen = () => new Set(data.places.map(p => p.src).filter(Boolean));
 function prospects() {
   const done = seen(), from = base();
-  const rows = [...shopsAll.values()].flat().filter(s => isRubro(s, pros.rubro) && (!pros.web || webState(s)[0] === pros.web));
+  const rows = allShops().filter(s => isRubro(s, pros.rubro) && (!pros.web || webState(s)[0] === pros.web));
   const value = ([d, s]) => fit(s) - Math.min(d, 6000) / 100;
   return { done: rows.filter(s => done.has(s.src)).length, rows: rows.filter(s => !done.has(s.src)).map(s => [dist(from, s), s]).sort(pros.sort === 'near' ? (a, b) => a[0] - b[0] : (a, b) => value(b) - value(a)) };
 }
@@ -535,7 +540,8 @@ $('b-pros').onclick = async () => {
     const all = prospects(), done = all.done, words = plain(q.value).split(/\s+/).filter(Boolean), rows = words.length ? all.rows.filter(([, s]) => { const t = plain(`${s.name} ${s.tipo} ${s.hace} ${s.address}`); return words.every(x => t.includes(x)); }) : all.rows;
     out.replaceChildren(el('p', { className: 'count' }, el('strong', { textContent: rows.length.toLocaleString('es-PE') }), ` por visitar${done ? `, ${done} ya visitados` : ''}`),
       ...rows.slice(0, 60).map(([d, s]) => shopRow(s, d)),
-      ...(rows.length > 60 ? [el('p', { className: 'muted', textContent: `Aquí van los 60 primeros. En el mapa están todos.` })] : rows.length ? [] : [el('p', { className: 'muted', textContent: 'No hay negocios así en esta zona. Prueba otro rubro o cambia de distrito.' })]));
+      ...(rows.length > 60 ? [el('p', { className: 'muted', textContent: `Aquí van los 60 primeros. En el mapa están todos.` })] : rows.length ? [] : [el('p', { className: 'muted', textContent: 'No hay negocios así en esta zona. Prueba otro rubro o cambia de distrito.' })]),
+      btn('plus', 'Agregar un negocio que falta', { className: 'btn wide', onclick: () => leave() && addShop(rows.length ? '' : q.value.trim()) }));
     drawShops();
   };
   r.onchange = w.onchange = () => { pros.rubro = r.value; pros.web = w.value; save('pros', pros); list(); };
@@ -586,13 +592,24 @@ function contactBox(p, part = 'all') {
 function openShop(s) {
   close(); setFollow(false); showPoint(s, 17);
   const [k, label] = webState(s), check = !LOCAL && s.web && webCheck(s), facts = el('div', {}, factsBox(s)), about = el('div', {}, aboutBox(s)), [g, gl] = grade(s), r = route?.stops.some(x => x.src === s.src);
-  sheet(s.name, el('p', { className: 'pills' }, el('span', { className: `pill ${g}`, textContent: gl }), el('span', { className: `pill ${k}`, textContent: label }), el('span', { className: 'pill', textContent: rubroBy(s.rubro)?.name || 'Otro' })), about,
-    el('button', { className: 'main wide', onclick: () => { setPending(s); close(); go(s, 18.6); } }, icon('map-pin'), 'Marcar su casa'),
+  sheet(s.name, el('p', { className: 'pills' }, el('span', { className: `pill ${g}`, textContent: gl }), el('span', { className: `pill ${k}`, textContent: label }), el('span', { className: 'pill', textContent: rubroBy(s.rubro)?.name || 'Otro' })),
+    s.gone && el('div', { className: 'back late' }, el('span', { textContent: `${editOf(s.src)?.author || 'El equipo'} avisó que ya no existe` }), el('button', { className: 'btn', textContent: 'Sí existe', onclick: () => setGone(s, false) })), about,
+    !s.gone && el('button', { className: 'main wide', onclick: () => { setPending(s); close(); go(s, 18.6); } }, icon('map-pin'), 'Marcar su casa'),
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), ...looks(() => s),
-      route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } })),
+      route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } }),
+      !s.gone && btn('circle-slash', 'Ya no existe', { onclick: () => setGone(s, true) })),
     contactBox(s), facts, offerBox(s), check, iaBox(s),
-    el('p', { className: 'muted', textContent: 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
+    el('p', { className: 'muted', textContent: s.own ? 'Este negocio lo agregó el equipo.' : 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
   if (check) check.addEventListener('leida', () => { facts.replaceChildren(factsBox(s)); about.replaceChildren(aboutBox(s)); });
+}
+// "Ya no existe" lo quita del mapa y de las listas de todos. Se puede deshacer.
+const tidy = (s, k) => /^(web|social)$/.test(k) ? toLink(s[k] || '') || '' : (s[k] || '').slice(0, { name: 120, tipo: 80, hace: 200, phone: 40, address: 160 }[k]); // los datos públicos pueden venir más largos o con enlaces rotos
+const editBody = s => ({ ...Object.fromEntries(EDITABLE.map(k => [k, tidy(s, k)])), lat: s.lat, lng: s.lng, gone: s.gone ? 1 : 0, own: s.own ? 1 : 0, author: data.user, at: Date.now() });
+function setGone(s, gone) {
+  const same = !gone && !s.own && s.raw && EDITABLE.every(k => tidy(s.raw, k) === tidy(s, k)); // sin nada más corregido, vuelve a los datos públicos
+  if (same) mutate('DELETE', 'edits', s.src); else mutate('PUT', 'edits', s.src, { ...editBody(s), gone: gone ? 1 : 0 });
+  if (!gone) { openShop(shopBy(s.src) || { ...s, gone: false }); return toast('Volvió al mapa'); }
+  close(); toast(`${s.name.slice(0, 40)} ya no sale en el mapa`, 'Deshacer', () => setGone(shopBy(s.src) || correct({ ...s }), false));
 }
 const setPending = s => { pending = s; $('pending').hidden = !s; $('pending').replaceChildren(...(s ? [el('span', { textContent: `Toca la casa de ${s.name.slice(0, 40)}` }), icon('x')] : [])); drawShops(); showSync(); };
 $('pending').setAttribute('title', 'Cancelar'); $('pending').onclick = () => setPending(null);
@@ -600,7 +617,7 @@ $('pending').setAttribute('title', 'Cancelar'); $('pending').onclick = () => set
 /* ---------- hoy: ruta y pendientes ---------- */
 let route = load('route', null);
 const setRoute = r => { route = r; save('route', r); drawRoute(); };
-const stopState = () => { const done = seen(); return route.stops.map(s => ({ s, done: done.has(s.src), skip: route.skip.includes(s.src) })); };
+const stopState = () => { const done = seen(); return route.stops.map(s => ({ s, done: done.has(s.src), skip: s.gone || route.skip.includes(s.src) })); };
 const nextStop = () => route && stopState().find(x => !x.done && !x.skip)?.s;
 function drawRoute() {
   if (!route) { map.put('route', []); return map.put('stops', []); }
@@ -612,7 +629,7 @@ const walk = (from, stops) => stops.reduce(([sum, p], s) => [sum + dist(p, s), s
 // Elige buenos prospectos que queden juntos y los ordena para dar menos vueltas.
 function plan(from, n, moto, rubro) {
   const reach = moto ? 7000 : 1500, per = moto ? 45 : 9, done = seen();
-  const pool = [...shopsAll.values()].flat().filter(s => isRubro(s, rubro) && !done.has(s.src)).map(s => ({ s, d: dist(from, s), f: fit(s) })).filter(x => x.d < reach);
+  const pool = allShops().filter(s => isRubro(s, rubro) && !done.has(s.src)).map(s => ({ s, d: dist(from, s), f: fit(s) })).filter(x => x.d < reach);
   let stops = [], at = from;
   while (stops.length < n && pool.length) {
     let bi = 0, bv = -Infinity;
@@ -1105,26 +1122,35 @@ function aboutBox(p) {
   return el('div', { className: 'about' }, el('div', { className: 'head' }, el('strong', { textContent: own || tipo || 'No sabemos qué hace' }), fix), !own && hace && el('p', { textContent: hace }),
     said && said !== own ? el('p', {}, el('span', { className: 'muted', textContent: 'Su web dice: ' }), said) : null,
     !tipo && !own && !said ? el('p', { textContent: 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null,
-    e && !own ? el('p', { className: 'muted', textContent: `Corregido por ${e.author}, ${fmt(e.at)}` }) : null);
+    e && !own && !e.gone ? el('p', { className: 'muted', textContent: `${e.own ? 'Agregado' : 'Corregido'} por ${e.author}, ${fmt(e.at)}` }) : null);
 }
-// Corrige un negocio público sin marcarlo como visitado.
-function correctForm(s) {
-  close(); setFollow(false); showPoint(s, 17);
+// Un negocio que falta en el mapa: se agrega para visitarlo después.
+function addShop(name = '') { const c = map.getCenter(), at = me && dist(me, c) < 400 ? me : c; correctForm({ src: newId(), lat: at.lat, lng: at.lng, name, own: true }, true); }
+// Corrige un negocio sin marcarlo como visitado. Los que agregó el equipo también se pueden mover o borrar.
+function correctForm(s, fresh) {
+  close(); setFollow(false); showPoint(s, fresh ? 18 : 17);
+  let at = { lat: s.lat, lng: s.lng }; const spotAt = p => { at = { lat: +p.lat.toFixed(6), lng: +p.lng.toFixed(6) }; highlight(unflat([at.lat, at.lng], [[-4, -4], [4, -4], [4, 4], [-4, 4]])); };
+  if (s.own) { spotAt(s); placing = p => { dirty = true; spotAt(p); near(); }; }
   const input = (value, maxLength, placeholder = '', props = {}) => el('input', { value: value || '', maxLength, placeholder, ...props });
   const tipo = input(s.tipo, 80, 'Ej. Funeraria de mascotas'), hace = el('textarea', { maxLength: 200, value: /^(Lo deducimos|El dato no dice)/.test(s.hace) ? '' : s.hace || '', placeholder: 'Ej. Crema mascotas y entrega las cenizas' }), name = input(s.name, 120);
   const rubro = el('select', {}, ...RUBROS.map(x => el('option', { value: x.key, textContent: x.name }))); rubro.value = s.rubro || 'otros';
   const phone = input(s.phone, 40, 'Ej. 987 654 321', { type: 'tel' }), web = input(s.web, 500, 'mitienda.com', { inputMode: 'url', autocapitalize: 'none' }), social = input(s.social, 500, 'Su Facebook, Instagram o TikTok', { inputMode: 'url', autocapitalize: 'none' }), address = input(s.address, 160, 'Ej. San José 245');
-  const f = el('form', { noValidate: true }, field('Qué es', tipo), field('Qué hace', hace), field('Rubro', rubro), field('Nombre', name), field('Teléfono o celular', phone), field('Página web', web), field('Red social', social), field('Dirección', address),
-    editOf(s.src) && btn('history', 'Volver a los datos públicos', { type: 'button', className: 'btn wide', onclick: () => { if (!confirm('¿Quitar la corrección y volver a los datos públicos?')) return; dirty = false; mutate('DELETE', 'edits', s.src); openShop(shopBy(s.src) || s); toast('Volvieron los datos públicos'); } }),
-    el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar corrección' })));
+  // Antes de agregar, avisa si ya hay uno parecido al lado.
+  const twins = el('div'), near = () => { if (!fresh) return; const rows = name.value.trim().length > 2 ? suggest(at, name.value) : []; twins.replaceChildren(...(rows.length ? [el('p', { className: 'muted', textContent: '¿Es uno de estos? Ya está en el mapa.' }), ...rows.map(([d, x]) => shopRow(x, d))] : [])); };
+  if (fresh) name.addEventListener('input', near);
+  const where = s.own && el('div', {}, el('p', { textContent: 'Toca el mapa para poner el punto en su lugar.' }), btn('locate-fixed', 'Estoy aquí, usar mi ubicación', { type: 'button', className: 'btn wide', onclick: async () => { const p = await position(); if (!p || !twins.isConnected) return; spotAt(p); showPoint(at, 18); near(); } }));
+  const f = el('form', { noValidate: true }, where, ...(fresh ? [field('Nombre', name), twins] : []), field('Qué es', tipo), field('Qué hace', hace), field('Rubro', rubro), !fresh && field('Nombre', name), field('Teléfono o celular', phone), field('Página web', web), field('Red social', social), field('Dirección', address),
+    !fresh && s.own && btn('trash-2', 'Borrar este negocio', { type: 'button', className: 'btn wide danger', onclick: () => { if (!confirm(`¿Borrar "${s.name}"?`)) return; if (route) { route.stops = route.stops.filter(x => x.src !== s.src); setRoute(route); } mutate('DELETE', 'edits', s.src); close(); toast('Negocio borrado'); } }),
+    !s.own && editOf(s.src) && btn('history', 'Volver a los datos públicos', { type: 'button', className: 'btn wide', onclick: () => { if (!confirm('¿Quitar la corrección y volver a los datos públicos?')) return; dirty = false; mutate('DELETE', 'edits', s.src); openShop(shopBy(s.src) || s); toast('Volvieron los datos públicos'); } }),
+    el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: fresh ? 'Agregar negocio' : 'Guardar corrección' })));
   f.onsubmit = e => {
     e.preventDefault();
     if (!name.value.trim()) { toast('Escribe el nombre del negocio.'); return name.focus(); }
     const w = toLink(web.value), n = toLink(social.value); if (w === null || n === null) { toast('Ese enlace no parece una dirección válida.'); return (w === null ? web : social).focus(); }
-    dirty = false; mutate('PUT', 'edits', s.src, { name: name.value.trim(), tipo: tipo.value.trim(), hace: hace.value.trim(), rubro: rubro.value, phone: phone.value.trim(), web: w, social: n, address: address.value.trim(), lat: s.lat, lng: s.lng, author: data.user, at: Date.now() });
-    openShop(shopBy(s.src) || correct(s)); toast(LOCAL ? 'Corrección guardada en este celular' : 'Corregido para todo el equipo');
+    dirty = false; mutate('PUT', 'edits', s.src, { name: name.value.trim(), tipo: tipo.value.trim(), hace: hace.value.trim(), rubro: rubro.value, phone: phone.value.trim(), web: w, social: n, address: address.value.trim(), ...at, gone: s.gone ? 1 : 0, own: s.own ? 1 : 0, author: data.user, at: Date.now() });
+    openShop(shopBy(s.src) || correct(s)); toast(fresh ? 'Agregado. Ya sale en Por visitar' : LOCAL ? 'Corrección guardada en este celular' : 'Corregido para todo el equipo');
   };
-  sheet('Corregir datos', f); tipo.focus({ preventScroll: true });
+  sheet(fresh ? 'Agregar negocio' : 'Corregir datos', f); if (s.name) near(); if (!s.own) tipo.focus({ preventScroll: true });
 }
 // p puede ser un negocio público o un local ya visitado. Lo que falta sale como lista de preguntas.
 function factsBox(p) {
@@ -1298,7 +1324,8 @@ function menu() {
     row('map-pin', 'Cambiar de lugar', `Ahora: ${$('zone-name').textContent}`, () => zones()),
     row('users', 'Resultados del equipo', many(w.total, 'visita esta semana', 'visitas esta semana', 'Sin visitas esta semana'), () => team(0)),
     row('presentation', 'Demos preparadas', many(data.demos.length, 'demo', 'demos', 'Todavía ninguna'), allDemos),
-    row('pencil', 'Negocios corregidos', many(data.edits.length, 'corrección', 'correcciones', 'Todavía ninguno'), allEdits),
+    row('plus', 'Agregar negocio', 'Uno que no sale en el mapa', () => addShop()),
+    row('pencil', 'Negocios corregidos y nuevos', many(data.edits.length, 'cambio del equipo', 'cambios del equipo', 'Todavía ninguno'), allEdits),
     row('layers', 'Qué se ve en el mapa', 'Negocios, recorridos y modo calle', () => $('b-layers').click()),
     row('route', track ? 'Detener recorrido' : 'Grabar recorrido', track ? 'Está grabando por dónde pasas' : 'Guarda con GPS por dónde pasas', () => { close(); $('b-track').click(); }),
     el('h3', { textContent: 'Datos y sesión' }), LOCAL && el('p', { className: 'muted', textContent: 'Versión de prueba: tus visitas se guardan solo en este celular y nadie más las ve. Guarda una copia para pasarlas al sistema definitivo.' }),
@@ -1317,8 +1344,8 @@ function allDemos() {
 }
 function allEdits() {
   close(); active('b-mas'); const rows = [...data.edits].sort((a, b) => b.at - a.at);
-  sheet('Negocios corregidos', backBtn(), ...(rows.length ? rows.map(e => el('button', { className: 'item', onclick: () => openShop(shopBy(e.id) || { ...e, src: e.id, email: '' }) }, el('i', { className: 'rub low' }, icon(rubroBy(e.rubro)?.icon || 'store')),
-    el('span', {}, el('strong', { textContent: e.name }), el('small', { textContent: [e.tipo, `${e.author}, ${fmt(e.at)}`].filter(Boolean).join(' · ') })), icon('chevron-right'))) : [el('p', { className: 'muted', textContent: 'Cuando la descripción de un negocio esté mal, abre su ficha y toca "Corregir".' })]));
+  sheet('Negocios corregidos y nuevos', backBtn(), ...(rows.length ? rows.map(e => el('button', { className: 'item', onclick: () => openShop(shopBy(e.id) || shopOf(e)) }, el('i', { className: 'rub low' }, icon(rubroBy(e.rubro)?.icon || 'store')),
+    el('span', {}, el('strong', { textContent: e.name }), el('small', { textContent: [e.gone ? 'Ya no existe' : e.own ? 'Agregado' : 'Corregido', e.tipo, `${e.author}, ${fmt(e.at)}`].filter(Boolean).join(' · ') })), icon('chevron-right'))) : [el('p', { className: 'muted', textContent: 'Cuando la descripción de un negocio esté mal, abre su ficha y toca "Corregir".' })]));
 }
 
 $('b-add').onclick = async () => {
