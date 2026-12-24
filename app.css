@@ -189,3 +189,4 @@ a.main{text-decoration:none}.offer .main+.row,.offer .demo-card+.row{margin-top:
 .srvrow{display:grid;grid-template-columns:1fr 68px auto 44px;gap:6px;align-items:center;margin-top:8px}.srvrow input{margin:0}.srvrow button{display:grid;place-items:center;min-height:44px}
 .price summary span small{display:block;color:var(--soft);font-weight:400;font-size:14px}#s-body .price{margin-top:0}
 .range{display:grid;grid-template-columns:92px 1fr 1fr;gap:8px;align-items:center;padding:4px 0}.range.one{grid-template-columns:92px 1fr}.range input{margin:0}.addx{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:12px}.addx input{margin:0}
+[hidden].btn{display:none}.address .addr{font-size:20px;font-weight:650;overflow-wrap:anywhere;margin:4px 0}.chip:disabled,.main:disabled{opacity:.5}

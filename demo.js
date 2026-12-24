@@ -5,11 +5,11 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) if (k in e) e[k] = v; else e.setAttribute(k, v); e.append(...kids.filter(k => k != null && k !== false)); return e; };
 const icon = (name, w = 2) => { const s = el('span', { className: 'ic' }); s.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`; return s; };
 
-const id = /\/d\/([\w-]{8,64})$/.exec(location.pathname)?.[1];
+const id = document.querySelector('meta[name=demo]')?.content || /\/d\/([\w-]{8,64})$/.exec(location.pathname)?.[1];
 let d = null;
 if (id) {
   try { const r = await fetch(`api/demo/${id}`); if (r.ok) { d = await r.json(); if (d.logo) d.logo = `api/demo/${id}/logo?v=${d.logo}`; } } catch {}
-  if (!d) try { // sin internet: la copia que guardó la app en el celular del vendedor
+  if (!d && window.caches) try { // sin internet: la copia que guardó la app en el celular del vendedor
     const c = await caches.open('demos'), r = await c.match(`api/demo/${id}`), l = await c.match(`api/demo/${id}/logo`);
     if (r) { d = await r.json(); d.logo = l ? URL.createObjectURL(await l.blob()) : ''; }
   } catch {}

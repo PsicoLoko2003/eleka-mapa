@@ -763,7 +763,10 @@ const colors = (value, reason, onPick) => {
 
 /* ---------- demo con el logo del negocio ---------- */
 const demoOf = p => data.demos.find(d => (p.src && d.src === p.src) || (p.id && d.place_id === p.id));
-const demoUrl = d => new URL(LOCAL ? `demo.html#${demoPack(d)}` : `d/${d.id}`, document.baseURI).href;
+// La dirección propia solo se reparte cuando el servidor ya la confirmó, para no mandar la de otro negocio. /d/ID siempre funciona.
+const slugOf = d => d.slug || VENTA.libre(d.name, s => data.demos.some(x => x !== d && x.id !== d.id && x.slug === s)), ownAddress = d => `${slugOf(d)}.${data.demoDomain || VENTA.DOMINIO}`;
+const demoHere = d => new URL(LOCAL ? `demo.html#${demoPack(d)}` : `d/${d.id}`, document.baseURI).href;
+const demoUrl = d => !LOCAL && data.demoDomain && d.slug && !outbox.some(o => o.id === d.id) ? `https://${ownAddress(d)}` : demoHere(d);
 const logoBlob = async d => d.logo ? (await (await store('demos'))?.match(`api/demo/${d.id}/logo`))?.blob() : null;
 // Sin servidor el logo viaja dentro del enlace y del QR, reducido hasta que quepa.
 const links = new Map(), linkKey = d => [d.id, d.logo, d.name, d.color, d.accent, d.rubro, JSON.stringify(d.extra || {})].join(), demoLink = d => links.get(linkKey(d))?.send || demoUrl(d);
@@ -832,6 +835,7 @@ function colorsOf(canvas) {
   return out.map(c => `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`);
 }
 async function saveDemo(d, blob) {
+  if (LOCAL && !d.slug) d.slug = slugOf(d);
   const cache = await store('demos'), { id, ...body } = d; if (blob) body.logo = d.logo = Date.now();
   await cache?.put(`api/demo/${id}`, new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } }));
   if (blob) { await cache?.put(`api/demo/${id}/logo`, new Response(blob, { headers: { 'Content-Type': blob.type } })); await stash(id, blob); }
@@ -896,7 +900,7 @@ const toWrite = () => alive().filter(p => p.created_by === data.user && !p.id.st
 let shared = null; // imagen que llegó con "Compartir" desde otra app
 function demoSheet(p) {
   close(); setFollow(false); save('draft', p); $('toast').hidden = true;
-  const old = demoOf(p), d = { id: old?.id || newId().slice(0, 12), src: p.src || null, place_id: p.id || old?.place_id || null, name: old?.name || p.name, rubro: old?.rubro || (DEMOS[p.rubro] ? p.rubro : 'salon'), color: old?.color || '', accent: old?.accent || '', logo: old?.logo || null, extra: old?.extra || {} };
+  const old = demoOf(p), d = { id: old?.id || newId().slice(0, 12), src: p.src || null, place_id: p.id || old?.place_id || null, name: old?.name || p.name, rubro: old?.rubro || (DEMOS[p.rubro] ? p.rubro : 'salon'), ...(LOCAL && old?.slug && { slug: old.slug }), color: old?.color || '', accent: old?.accent || '', logo: old?.logo || null, extra: old?.extra || {} };
   let crop = null, picked = !!old?.color;
   const logo = logoView(d), title = el('strong'), small = el('small'), say = el('p'), prev = el('div', { className: 'dprev', 'aria-hidden': 'true' }, el('div', { className: 'dhead' }, logo, el('span', {}, title, small)), say, el('b', { textContent: 'Reservar mi cita' }));
   const paint = () => { paintDemo(prev, d); prev.classList.toggle('dark', demoTema(d).dark); title.textContent = d.name; small.textContent = rubroBy(d.rubro).name; say.replaceChildren(`${DEMOS[d.rubro][0]} `, el('em', { textContent: DEMOS[d.rubro][1] })); if (!crop && !d.logo) logo.textContent = demoInitials(d.name); };
@@ -959,11 +963,33 @@ async function demoReady(p, id) {
   close(); const d = data.demos.find(x => x.id === id); if (!d) return; await prepareLink(d).catch(() => {});
   const link = demoLink(d), code = links.get(linkKey(d))?.qr || (LOCAL && Object.keys(d.extra || {}).length ? [new URL('demo.html#n', document.baseURI).href, demoDigits(d)] : null), wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
   sheet(d.name, demoCardStatic(d), wait && offline ? el('p', { className: 'muted', textContent: 'En tu celular ya funciona. El enlace y el QR se activan cuando tengas conexión.' }) : null,
-    el('a', { className: 'main wide', href: links.get(linkKey(d))?.open || link, target: '_blank', rel: 'noopener' }, icon('presentation'), 'Abrir la demo'),
+    el('a', { className: 'main wide', href: links.get(linkKey(d))?.open || demoHere(d), target: '_blank', rel: 'noopener' }, icon('presentation'), 'Abrir la demo'),
     el('div', { className: 'row' }, whatsapp(p, msg, 'Enviar por WhatsApp'), btn('share-2', 'Compartir', { onclick: () => navigator.share ? navigator.share({ title: d.name, text: msg }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Enlace copiado')) }), btn('pencil', 'Cambiar textos', { onclick: () => demoEdit(p, id) }), btn('brush', 'Logo y color', { onclick: () => demoSheet(p) })),
+    addressBox(p, d),
     el('div', { className: `qr${code ? ' big' : ''}` }, code ? qr(...code) : qr(demoUrl(d)), el('p', { textContent: 'Que lo escanee con su celular' }), code ? el('small', { className: 'muted', textContent: 'Sube el brillo de tu pantalla para que lo lea rápido.' }) : LOCAL && d.logo ? el('small', { className: 'muted', textContent: 'Este navegador no pudo poner el logo en el QR. Para mandarlo con logo usa Compartir desde Chrome.' }) : null),
     btn('trash-2', 'Borrar demo', { className: 'btn danger wide', onclick: async () => { if (!confirm(`¿Borrar la demo de ${d.name}? Su enlace dejará de funcionar.`)) return; mutate('DELETE', 'demos', id); const c = await store('demos'); c?.delete(`api/demo/${id}`); c?.delete(`api/demo/${id}/logo`); close(); toast('Demo borrada'); } }));
   $('sheet').classList.add('full');
+  // Recién guardada: cuando el servidor confirma su dirección, el enlace y el QR se actualizan solos.
+  if (!LOCAL && data.demoDomain && demoUrl(d) === demoHere(d)) { const mark = $('s-body').firstChild, t = setInterval(() => { const now = data.demos.find(x => x.id === id); if (!mark.isConnected || !now) return clearInterval(t); if (demoUrl(now) !== demoHere(now) && !dirty) { clearInterval(t); demoReady(p, id); } }, 700); }
+}
+// Su dirección propia: se copia, se cambia, y dice claro si ya funciona.
+function addressBox(p, d) {
+  const live = !LOCAL && data.demoDomain, box = el('div', { className: 'web address' }), taken = s => data.demos.some(x => x.id !== d.id && slugOf(x) === s);
+  const show = () => box.replaceChildren(el('h3', { textContent: 'Su dirección' }), el('p', { className: 'addr', textContent: ownAddress(d) }),
+    live ? '' : el('p', { className: 'muted', textContent: 'Reservada. Se abre cuando el sistema esté en tu servidor con eleka.me conectado. Por ahora usa el enlace o el QR.' }),
+    el('div', { className: 'row' }, live ? btn('copy', 'Copiar', { onclick: () => navigator.clipboard.writeText(demoUrl(d)).then(() => toast('Dirección copiada'), () => toast('No se pudo copiar')) }) : '', btn('pencil', 'Cambiar dirección', { onclick: edit })));
+  const edit = () => {
+    const i = el('input', { value: slugOf(d), maxLength: 30, autocapitalize: 'none', autocomplete: 'off', spellcheck: false }), hint = el('p', { className: 'muted' });
+    const check = () => { const s = VENTA.direccion(i.value), bad = !VENTA.esDireccion(s) ? 'Usa de 3 a 30 letras o números. Algunos nombres están reservados.' : taken(s) ? 'Esa ya la usa otro negocio.' : ''; hint.textContent = bad || `Quedará: ${s}.${data.demoDomain || VENTA.DOMINIO}`; return bad ? '' : s; };
+    i.oninput = check; check();
+    box.replaceChildren(el('h3', { textContent: 'Su dirección' }), el('form', { onsubmit: e => {
+      e.preventDefault(); const s = check(); if (!s) return; dirty = false; if (s === slugOf(d)) return show();
+      if (live && !confirm('La dirección anterior dejará de abrir. ¿Cambiarla?')) return show();
+      const { views, seen_at, author, at, id, slug, pide, ...body } = d, was = ownAddress(d); mutate('PUT', 'demos', id, LOCAL ? { ...body, slug: s } : { ...body, pide: s });
+      const v = saleOf(p); if (v?.dominio === was) saveSale(p, { dominio: `${s}.${VENTA.DOMINIO}` }); demoReady(p, id);
+    } }, field('Escribe el nombre', i), hint, el('button', { className: 'main wide', textContent: 'Guardar dirección' })));
+  };
+  show(); return box;
 }
 const demoCardStatic = d => { const b = el('div', { className: 'demo-card flat' }, logoView(d), el('span', {}, el('strong', { textContent: 'Demo lista' }), el('small', { textContent: d.views ? `La abrieron ${d.views} ${d.views === 1 ? 'vez' : 'veces'}, la última ${fmt(d.seen_at)}` : LOCAL ? rubroBy(d.rubro).name : 'Todavía no la han abierto' }))); paintDemo(b, d); return b; };
 
@@ -1346,6 +1372,8 @@ function saveSale(p, patch) {
   mutate('PUT', 'sales', id, { ...VENTA.limpiarVenta({ ...draftOf(p), name: p.name, phone: p.phone || old?.phone, place_id: place?.id || old?.place_id || null, ...patch }), at: old?.at || Date.now() });
   return id;
 }
+const conEleka = s => [VENTA.DOMINIO, data.demoDomain].some(x => x && (s.dominio || '').endsWith(`.${x}`)), tareaDe = (s, [k, name]) => k === 'dominio' && conEleka(s) ? 'Su dirección de ELEKA funcionando' : name;
+const domainText = s => conEleka(s) ? `Su dirección será ${s.dominio}, sin comprar dominio.` : `El dominio${s.dominio ? ` (${s.dominio})` : ''} se compra aparte y queda a su nombre.`;
 const listo = s => TAREAS.filter(t => s.listo.includes(t[0])).length;
 const dayText = t => new Date(t).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' });
 const totals = s => cotizar(precios(), s.system, s.extras, s.mode);
@@ -1369,6 +1397,7 @@ function sell(p) {
     sold && place?.status !== 'green' && el('div', { className: 'back' }, el('span', { textContent: 'Falta pintar su casa de verde' }), el('button', { className: 'btn', textContent: 'Marcar su casa', onclick: () => { const shop = shopBy(p.src); if (shop) { setPending(shop); close(); go(shop, 18.6); } } })),
     sold && row('list-checks', 'Lo que falta para entregar', missing ? `${listo(s)} de ${TAREAS.length} listas` : 'Todo listo', () => checklist(p), !missing),
     beauty ? row('presentation', d ? 'Su demo, a su gusto' : 'Preparar su demo', d ? 'Cambia textos, servicios y horario con el dueño' : 'Con su nombre, su logo y sus colores', () => d ? demoEdit(p, d.id) : demoSheet(p), !!d) : row('play', 'Mostrar una demo', rubroBy(p.rubro)?.offer || 'Sistemas y páginas web de ELEKA', () => open(rubroBy(p.rubro)?.demo || 'https://service.eleka.me/sistemas/', '_blank', 'noopener')),
+    beauty && d && row('sparkles', 'Mejorar con IA', data.ia ? 'Pide un cambio hablando y míralo al momento' : 'Falta conectar la IA', () => improve(p, d.id)),
     row('calculator', 'Cuánto pierde hoy', s.pierde && s.ticket ? `Cerca de ${soles(Math.round(perMonth(s)))} al mes` : 'Con los números del dueño', () => losses(p), !!(s.pierde && s.ticket)),
     row('eye', 'Antes y después', 'Lo que tiene hoy y lo que tendría', () => compare(p), Object.keys(s.hoy).length > 0),
     row('hand-coins', 'Precio', price || 'Mensual, anual o pago único', () => quote(p), !!saleOf(p) && !!price),
@@ -1418,7 +1447,7 @@ function compare(p) {
   };
   paint();
   sellPage(p, 'Antes y después', el('div', { className: 'shots' }, el('figure', {}, el('figcaption', { textContent: 'Hoy' }), before), el('figure', {}, el('figcaption', { textContent: 'Con ELEKA' }), after)),
-    el('div', { className: 'row' }, web && btn('globe', 'Abrir su web', { href: web }), d ? btn('presentation', 'Abrir su demo', { href: links.get(linkKey(d))?.open || demoLink(d) }) : btn('play', 'Abrir demo', { href: rubroBy(p.rubro)?.demo || 'https://service.eleka.me/sistemas/' })),
+    el('div', { className: 'row' }, web && btn('globe', 'Abrir su web', { href: web }), d ? btn('presentation', 'Abrir su demo', { href: links.get(linkKey(d))?.open || demoHere(d) }) : btn('play', 'Abrir demo', { href: rubroBy(p.rubro)?.demo || 'https://service.eleka.me/sistemas/' })),
     el('p', { className: 'muted', textContent: 'Pregúntale y toca lo que ya tiene hoy.' }), rows,
     scan?.missing?.length ? el('div', { className: 'web' }, el('h3', { textContent: 'A su web le falta' }), el('ul', {}, ...scan.missing.map(t => el('li', { textContent: t })))) : null,
     el('button', { className: 'main wide', onclick: () => quote(p) }, 'Ver el precio'));
@@ -1442,7 +1471,7 @@ function quote(p) {
     const dias = c.dias && (c.dias[0] === c.dias[1] ? `en ${c.dias[0]} días` : `entre ${c.dias[0]} y ${c.dias[1]} días`), first = t.total && c.adelanto ? t.total.map((n, i) => Math.round((n + (t.once?.[i] || 0)) * c.adelanto / 100)) : null;
     out.replaceChildren(modes,
       t.once ? el('p', { textContent: `Además, una sola vez: ${rango(t.once)}` }) : '', t.total && t.falta.length ? el('p', { className: 'muted', textContent: `Por confirmar: ${t.falta.join(', ')}` }) : '',
-      el('div', { className: 'web' }, el('h3', { textContent: 'Incluye' }), el('ul', { className: 'inc' }, ...[...sys.includes, ...s.extras.map(k => nombreDe(c, k)), 'Hosting incluido por ELEKA'].filter(Boolean).map(x => el('li', {}, icon('check'), x))), el('p', { textContent: `El dominio lo compra usted aparte y queda a su nombre${s.dominio ? `: ${s.dominio}` : ''}.` }), dias ? el('p', { textContent: `Entrega ${dias}.` }) : '', first ? el('p', { textContent: `Para empezar: ${rango(first)}.` }) : ''),
+      el('div', { className: 'web' }, el('h3', { textContent: 'Incluye' }), el('ul', { className: 'inc' }, ...[...sys.includes, ...s.extras.map(k => nombreDe(c, k)), 'Hosting incluido por ELEKA'].filter(Boolean).map(x => el('li', {}, icon('check'), x))), el('p', { textContent: domainText(s) }), dias ? el('p', { textContent: `Entrega ${dias}.` }) : '', first ? el('p', { textContent: `Para empezar: ${rango(first)}.` }) : ''),
       el('div', { className: 'row' }, whatsapp({ ...p, phone: p.phone || s.phone }, quoteText(p, s), 'Enviar por WhatsApp') || '', btn('copy', 'Copiar', { onclick: () => navigator.clipboard.writeText(quoteText(p, s)).then(() => toast('Cotización copiada'), () => toast('No se pudo copiar')) }), btn('globe', 'Ver su dominio', { onclick: () => domains(p) })),
       el('button', { className: 'main wide', onclick: () => { keep(); accept(p); } }, icon('check'), 'Aceptó: guardar el pago'));
   };
@@ -1455,7 +1484,7 @@ function quoteText(p, s) {
   return [`Hola${p.contact ? ` ${p.contact}` : ''}, soy ${data.user} de ELEKA. Le paso lo que conversamos para ${p.name}.`,
     `${sys.name}\n${[...sys.includes, ...s.extras.map(k => nombreDe(c, k)).filter(Boolean), 'Hosting incluido'].map(x => `• ${x}`).join('\n')}`,
     total ? `Precio aproximado, ${MODOS[s.mode][0].toLowerCase()}: ${rango(total)} ${MODOS[s.mode][1]}.${once ? ` Más ${rango(once)} una sola vez.` : ''}` : 'Le confirmo el precio en breve.',
-    `El dominio${s.dominio ? ` (${s.dominio})` : ''} se compra aparte y queda a su nombre.`, demoOf(p) ? `Su demostración: ${demoLink(demoOf(p))}` : ''].filter(Boolean).join('\n\n');
+    domainText(s), demoOf(p) ? `Su demostración: ${demoLink(demoOf(p))}` : ''].filter(Boolean).join('\n\n');
 }
 
 /* dominio */
@@ -1480,9 +1509,11 @@ function domains(p) {
     out.replaceChildren(...first, ...(others.length ? [el('h3', { textContent: 'Otras ideas' }), ...others] : []), el('p', { className: 'muted', textContent: '"Parece libre" quiere decir que nadie lo está usando. Confírmalo en Namecheap antes de prometerlo.' }));
     const got = await Promise.all([...first, ...others].map(r => r.check(me))); if (me === turn && got.every(x => x === 'duda')) toast('No se pudo revisar. Mira tu conexión e inténtalo de nuevo.');
   };
+  const d = demoOf(p), free = d ? ownAddress(d) : /\.eleka\.me$/.test(s.dominio) ? s.dominio : `${VENTA.libre(p.name, x => data.demos.some(y => slugOf(y) === x) || data.sales.some(v => v.id !== s.id && v.dominio === `${x}.${VENTA.DOMINIO}`))}.${VENTA.DOMINIO}`;
   sellPage(p, 'Su dominio', s.dominio ? el('div', { className: 'back' }, el('span', { textContent: `Elegido: ${s.dominio}` }), el('button', { className: 'btn', textContent: 'Quitar', onclick: () => { saveSale(p, { dominio: '' }); domains(p); } })) : null,
     el('p', { textContent: 'El dominio es la dirección de su web. Lo compra el dueño y queda a su nombre.' }),
-    el('form', { onsubmit: e => { e.preventDefault(); dirty = false; search(); } }, field('Nombre', input), el('button', { className: 'main wide' }, icon('search'), 'Buscar')), out);
+    el('form', { onsubmit: e => { e.preventDefault(); dirty = false; search(); } }, field('Nombre', input), el('button', { className: 'main wide' }, icon('search'), 'Buscar')), out,
+    s.dominio === free ? null : el('div', { className: 'web address' }, el('h3', { textContent: '¿No quiere comprar dominio?' }), el('p', { textContent: 'Puede usar una dirección de ELEKA, sin pagar dominio:' }), el('p', { className: 'addr', textContent: free }), btn('check', 'Usar esta dirección', { className: 'btn wide', onclick: () => { saveSale(p, { dominio: free }); toast(`${free} quedó anotada`); domains(p); } })));
 }
 
 /* aceptó: datos del pago y captura */
@@ -1519,13 +1550,13 @@ function checklist(p) {
   const bar = el('i'), head = el('strong'), ask = el('div');
   const FROM_CLIENT = ['logo', 'fotos', 'textos', 'dominio', 'accesos'];
   const paint = () => {
-    const s = draftOf(p), n = listo(s), left = TAREAS.filter(t => FROM_CLIENT.includes(t[0]) && !s.listo.includes(t[0])); bar.style.width = `${n / TAREAS.length * 100}%`; head.textContent = n === TAREAS.length ? 'Todo listo' : `${n} de ${TAREAS.length} listas`;
+    const s = draftOf(p), n = listo(s), left = TAREAS.filter(t => FROM_CLIENT.includes(t[0]) && !(t[0] === 'dominio' && conEleka(s)) && !s.listo.includes(t[0])); bar.style.width = `${n / TAREAS.length * 100}%`; head.textContent = n === TAREAS.length ? 'Todo listo' : `${n} de ${TAREAS.length} listas`;
     const text = `Hola${p.contact ? ` ${p.contact}` : ''}, soy ${data.user} de ELEKA. Para avanzar con el sistema de ${p.name} me falta:\n${left.map(t => `• ${t[1].replace('comprado por el cliente', 'comprado a su nombre')}`).join('\n')}\n\nMe lo puede mandar por aquí. ¡Gracias!`;
     ask.replaceChildren(...(left.length ? [el('div', { className: 'row' }, whatsapp({ ...p, phone: p.phone || s.phone }, text, 'Pedírselo por WhatsApp') || '', btn('copy', 'Copiar lo que falta', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Mensaje copiado'), () => toast('No se pudo copiar')) }))] : []));
   };
   const s = draftOf(p);
   sellPage(p, 'Lo que falta', el('div', { className: 'goal' }, head, el('div', { className: 'bar2' }, bar)), s.entrega ? el('p', { className: s.entrega < Date.now() && listo(s) < TAREAS.length ? 'late' : 'muted', textContent: `Entrega: ${dayText(s.entrega)}` }) : null,
-    ...TAREAS.map(([k, name]) => { const i = el('input', { type: 'checkbox', checked: s.listo.includes(k), onchange: () => { const now = draftOf(p).listo.filter(x => x !== k); saveSale(p, { listo: i.checked ? [...now, k] : now }); paint(); } }); return el('label', { className: 'tick task' }, i, name); }), ask);
+    ...TAREAS.map(([k, name]) => { const i = el('input', { type: 'checkbox', checked: s.listo.includes(k), onchange: () => { const now = draftOf(p).listo.filter(x => x !== k); saveSale(p, { listo: i.checked ? [...now, k] : now }); paint(); } }); return el('label', { className: 'tick task' }, i, tareaDe(s, [k, name])); }), ask);
   paint();
 }
 
@@ -1533,7 +1564,7 @@ function checklist(p) {
 const HOURS = Array.from({ length: 49 }, (_, i) => i * 30), hourText = m => m === 1440 ? '12:00 de la noche' : `${Math.floor((m + 660) % 720 / 60) + 1}:${String(m % 60).padStart(2, '0')} ${m < 720 ? 'a. m.' : 'p. m.'}`;
 function demoEdit(p, id) {
   const saved = data.demos.find(x => x.id === id); if (!saved) return sell(p);
-  const base = DEMOS[saved.rubro], d = structuredClone(saved); d.extra = demoExtra(d.extra); let frame = null, timer; const stage = el('div', { className: 'stage' }), form2 = el('div'), said = el('div', { 'aria-live': 'polite' });
+  const base = DEMOS[saved.rubro], d = structuredClone(saved); d.extra = demoExtra(d.extra); let frame = null, timer; const stage = el('div', { className: 'stage' }), form2 = el('div');
   demoFrame(d).then(f => { frame = f; stage.replaceChildren(f); });
   const change = () => { dirty = true; clearTimeout(timer); timer = setTimeout(() => frame?.show({ ...d, extra: demoExtra(d.extra) }), 600); };
   const paint = () => {
@@ -1551,19 +1582,39 @@ function demoEdit(p, id) {
     form2.replaceChildren(el('h3', { textContent: 'Portada' }), field('Frase grande', l1), field('Segunda línea', l2), text('promo', 'Aviso de arriba', 100, 'Martes: corte y barba'), el('h3', { textContent: 'Servicios' }), list,
       el('h3', { textContent: 'Horario' }), el('div', { className: 'two' }, field('Abre', a), field('Cierra', b)), field('Quiénes atienden, separados por comas', staff), text('about', 'Sobre el negocio', 280, 'Qué hace y qué lo hace especial', 'textarea'), text('dir', 'Dirección', 100), el('label', { className: 'tick' }, home, 'También atiende a domicilio'));
   };
-  const wish = el('textarea', { maxLength: 800, placeholder: 'Ejemplo: agrega manicure de 40 minutos, abrimos de 9 a 9 y ponlo en verde' });
-  const go1 = el('button', { type: 'button', className: 'main wide', onclick: async () => {
-    if (!wish.value.trim()) return toast('Escribe o dicta qué quiere cambiar'); go1.disabled = true; go1.lastChild.textContent = 'Cambiando…';
-    try { const r = await call('POST', 'api/cambiar', { name: d.name, rubro: d.rubro, color: d.color || '', accent: d.accent || '', extra: demoExtra(d.extra), pedido: wish.value.trim() }); if (!form2.isConnected) return; d.extra = r.extra; if (r.color) { d.color = r.color; d.accent = r.accent; } wish.value = ''; paint(); change(); said.replaceChildren(el('p', {}, el('b', { textContent: 'Cambió: ' }), r.hecho), r.falta ? el('p', {}, el('b', { textContent: 'Falta: ' }), r.falta) : ''); }
-    catch (e) { toast(e.code ? e.message : 'No hay conexión. Puedes cambiarlo a mano abajo.'); }
-    go1.disabled = false; go1.lastChild.textContent = 'Cambiar con IA';
-  } }, icon('sparkles'), 'Cambiar con IA');
   sellPage(p, 'Su demo, a su gusto', stage, el('form', { onsubmit: async e => {
     e.preventDefault(); const b = e.target.querySelector('.save .main'); b.disabled = true;
-    try { d.extra = demoExtra(d.extra); dirty = false; const { views, seen_at, author, at, ...body } = d; await saveDemo(body); demoReady(p, id); toast(LOCAL ? 'Guardado. Su enlace nuevo ya tiene los cambios' : 'Publicado. Su enlace ya muestra los cambios'); } catch { b.disabled = false; toast('No se pudo guardar. Inténtalo de nuevo.'); }
-  } }, data.ia ? el('div', { className: 'web' }, el('h3', { textContent: '¿Qué quiere cambiar?' }), wish, dictate(wish), go1, said, el('p', { className: 'muted', textContent: 'Mira cómo quedó arriba. Nada se publica hasta que toques Publicar.' })) : null,
-  form2, el('div', { className: 'row' }, btn('brush', 'Logo y color', { onclick: () => leave() && demoSheet(p) }), btn('history', 'Volver a la original', { onclick: () => { d.extra = {}; paint(); change(); } })), el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: LOCAL ? 'Guardar cambios' : 'Publicar' }))));
+    try { d.extra = demoExtra(d.extra); dirty = false; const { views, seen_at, author, at, pide, ...body } = d; if (!LOCAL) delete body.slug; await saveDemo(body); demoReady(p, id); toast(LOCAL ? 'Guardado. Su enlace nuevo ya tiene los cambios' : 'Publicado. Su enlace ya muestra los cambios'); } catch { b.disabled = false; toast('No se pudo guardar. Inténtalo de nuevo.'); }
+  } },
+  form2, el('div', { className: 'row' }, btn('sparkles', 'Mejorar con IA', { onclick: () => leave() && improve(p, id) }), btn('brush', 'Logo y color', { onclick: () => leave() && demoSheet(p) }), btn('history', 'Volver a la original', { onclick: () => { d.extra = {}; paint(); change(); } })), el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: LOCAL ? 'Guardar cambios' : 'Publicar' }))));
   paint();
+}
+
+/* mejorar con IA: se pide, se mira y recién ahí se publica */
+const IDEAS = [['Mejorar los textos', 'Mejora la frase de la portada y los textos para que suenen claros, cercanos y propios de este negocio. No cambies los servicios ni el horario.'], ['Sugerir servicios', 'Agrega servicios típicos de este rubro en el Perú que falten, con su duración normal. Deja los que ya están.'], ['Contar qué hace', 'Escribe una descripción corta del negocio usando solo lo que se sabe de él.'], ['Aviso para atraer clientes', 'Escribe un aviso corto para la parte de arriba que invite a reservar, sin inventar descuentos ni promociones.'], ['Más elegante', 'Haz que los textos y los colores se vean más elegantes y sobrios.'], ['Más alegre', 'Haz que los textos y los colores se vean más alegres y jóvenes.']];
+function improve(p, id) {
+  const saved = data.demos.find(x => x.id === id); if (!saved) return sell(p);
+  let d = structuredClone(saved), frame = null, back = []; const stage = el('div', { className: 'stage' }), said = el('div', { 'aria-live': 'polite' }); d.extra = demoExtra(d.extra);
+  demoFrame(d).then(f => { frame = f; stage.replaceChildren(f); });
+  const wish = el('textarea', { maxLength: 800, disabled: !data.ia, 'aria-label': 'Qué quiere cambiar', placeholder: 'Ejemplo: agrega manicure de 40 minutos, abrimos de 9 a 9 y ponlo en verde' });
+  const run = el('button', { type: 'button', className: 'main wide', disabled: !data.ia, onclick: () => ask(wish.value.trim()) }, icon('sparkles'), 'Mejorar');
+  const undo = btn('history', 'Deshacer', { hidden: true, onclick: () => { d = back.pop(); undo.hidden = !back.length; dirty = !!back.length; publish.disabled = !back.length; said.replaceChildren(); frame?.show(d); } }), publish = el('button', { className: 'main wide', disabled: true, textContent: 'Publicar' });
+  const chips = el('div', { className: 'chips' }, ...IDEAS.map(([name, text]) => el('button', { type: 'button', className: 'chip', disabled: !data.ia, textContent: name, onclick: () => ask(text) })));
+  const busy = on => { for (const b of [run, wish, publish, undo, ...chips.children]) b.disabled = on; run.lastChild.textContent = on ? 'La IA está trabajando…' : 'Mejorar'; if (!on) publish.disabled = !back.length; };
+  const ask = async pedido => {
+    if (!pedido) return toast('Escribe o dicta qué quiere cambiar'); busy(true);
+    try {
+      const r = await call('POST', 'api/cambiar', { name: d.name, rubro: d.rubro, color: d.color || '', accent: d.accent || '', extra: demoExtra(d.extra), pedido }); if (!stage.isConnected) return;
+      back.push(structuredClone(d)); d.extra = r.extra; if (r.color) { d.color = r.color; d.accent = r.accent; } wish.value = ''; undo.hidden = false; dirty = true; frame?.show(d);
+      said.replaceChildren(el('p', {}, el('b', { textContent: 'Cambió: ' }), r.hecho), r.falta ? el('p', {}, el('b', { textContent: 'Falta: ' }), r.falta) : ''); $('s-body').scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (e) { toast(e.code ? e.message : 'No hay conexión. Inténtalo de nuevo.'); }
+    busy(false);
+  };
+  sellPage(p, 'Mejorar con IA', data.ia ? null : el('div', { className: 'cutnote' }, el('p', { textContent: LOCAL ? 'Falta conectar la IA. Funciona en el sistema de tu laptop o servidor, con una clave.' : 'Falta conectar la IA. Pon la clave en el archivo .env y vuelve a abrir el sistema.' }), el('div', { className: 'row' }, btn('pencil', 'Cambiar a mano', { onclick: () => demoEdit(p, id) }))),
+    stage, said, el('form', { onsubmit: async e => {
+      e.preventDefault(); publish.disabled = true;
+      try { dirty = false; const { views, seen_at, author, at, pide, slug, ...body } = d; await saveDemo(body); demoReady(p, id); toast('Publicado. Su enlace ya muestra los cambios'); } catch { publish.disabled = false; toast('No se pudo guardar. Inténtalo de nuevo.'); }
+    } }, undo, el('h3', { textContent: 'Ideas rápidas' }), chips, el('h3', { textContent: 'O pide lo que quiera' }), wish, data.ia ? dictate(wish) : null, run, el('p', { className: 'muted', textContent: 'Nada se publica hasta que toques Publicar.' }), el('div', { className: 'save' }, publish)));
 }
 
 /* precios del equipo y lista de ventas */

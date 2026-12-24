@@ -56,6 +56,12 @@
     const words = ascii(name.replace(/\./g, '')).split(/\s+/).filter(w => !/^(sac|eirl|srl|sa|the|el|la|los|las|de|del)$/.test(w)), all = words.join('').slice(0, 40), brief = words.slice(0, 2).join('').slice(0, 40), place = ascii(city).replace(/ /g, '');
     return [...new Set([all, brief, `${all}peru`, place && `${brief}${place}`, words.slice(0, 3).join('-')].filter(x => x && x.length > 2 && x.length < 50))];
   };
+  // Dirección propia de cada demo: donpepe.eleka.me. Los nombres reservados son de ELEKA o se prestan a engaños.
+  const DOMINIO = 'eleka.me', RESERVADOS = new Set('www app mapa service servicio servicios api admin panel crm mail correo webmail smtp imap pop ftp ns ns1 ns2 cdn static demo demos blog tienda soporte ayuda login cuenta cuentas pago pagos banco eleka test dev cpanel autodiscover autoconfig'.split(' '));
+  const direccion = s => ascii(String(s || '').replace(/\./g, '')).replace(/ /g, '').slice(0, 30);
+  const esDireccion = s => typeof s === 'string' && /^[a-z0-9]{3,34}$/.test(s) && !RESERVADOS.has(s);
+  // Primera dirección que no esté usada: donpepe, donpepe2, donpepe3…
+  const libre = (name, used) => { let base = direccion(name); if (!esDireccion(base)) base = `${base}web`; if (!esDireccion(base)) base = 'negocio'; for (let n = 1; ; n++) { const s = n === 1 ? base : `${base}${n}`; if (esDireccion(s) && !used(s)) return s; } };
   const limpiarDominio = s => { const t = plainText(s).trim().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '').replace(/[^a-z0-9.-]/g, ''); return t; };
   // "ocupado" es seguro. "libre" es seguro en .com y .net; en los demás dice "parece", porque solo se mira si está en uso.
   const revisarDominio = async d => {
@@ -64,7 +70,7 @@
     const r = await get(`https://dns.google/resolve?name=${encodeURIComponent(d)}&type=NS`); if (!r.ok) throw new Error('dns');
     const j = await r.json(); if (j.Status === 0) return 'ocupado'; if (j.Status === 3) return 'parece'; throw new Error('dns');
   };
-  Object.assign(globalThis, { VENTA: { SISTEMAS, MODOS, MEDIOS, TAREAS, TLDS, extrasDe, nombreDe, cotizar, soles, rango, cash, limpiarPrecios, limpiarVenta, nombresWeb, limpiarDominio, revisarDominio,
+  Object.assign(globalThis, { VENTA: { SISTEMAS, MODOS, MEDIOS, TAREAS, TLDS, extrasDe, nombreDe, cotizar, soles, rango, cash, limpiarPrecios, limpiarVenta, nombresWeb, DOMINIO, direccion, esDireccion, libre, limpiarDominio, revisarDominio,
     sistemaDe: key => { const r = RUBROS.find(x => x.key === key); return r?.beauty ? 'reservas' : SISTEMAS.some(s => s.key === key) ? key : key === 'hospital' ? 'medida' : 'web'; },
     comprarDominio: d => `https://www.namecheap.com/domains/registration/results/?domain=${encodeURIComponent(d)}`,
   } });
