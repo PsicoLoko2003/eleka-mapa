@@ -78,6 +78,7 @@ function mutate(method, kind, id, body) {
   const i = data[kind].findIndex(x => x.id === id), old = data[kind][i];
   if (kind === 'places' && body && (!old || old.status !== body.status || (old.reason || '') !== (body.reason || '')))
     data.moves.push({ place_id: id, status: body.status, reason: body.reason || '', author: data.user, at: Date.now() });
+  if (method === 'DELETE' && kind === 'edits') store('fotos').then(c => c?.delete(`local/${id}`));
   if (method === 'DELETE') { if (i >= 0) data[kind].splice(i, 1); if (kind === 'places') data.moves = data.moves.filter(m => m.place_id !== id); }
   else if (i >= 0) data[kind][i] = { ...old, ...body };
   else data[kind].unshift({ id, author: data.user, created_by: data.user, ...body });
@@ -243,6 +244,7 @@ function autoCut(h, shops) {
 const center = shape => { const [a, b] = range(shape, 0), [c, d] = range(shape, 1); return { lat: +((a + b) / 2).toFixed(6), lng: +((c + d) / 2).toFixed(6) }; };
 const inside = ({ lat, lng }, s) => s.reduce((r, [a, b], i) => { const [c, d] = s[(i || s.length) - 1]; return (a > lat) !== (c > lat) && lng < (d - b) * (lat - a) / (c - a) + b ? !r : r; }, false);
 const boxOf = p => p.box && data.boxes.find(b => b.id === p.box);
+const alive = () => data.places.filter(p => !p.gone); // los que ya no existen conservan su historial, pero salen del mapa y de los avisos
 const inBox = id => data.places.filter(p => p.box === id);
 const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email, more]) => { const [tipo, hace] = queEs(more?.k || '', name, rubro); return correct({ src, name, lat, lng, rubro, phone, web, social, address, email, tipo, hace, ...(more && { more }) }); };
 // Lo que corrigió el equipo se pone encima de los datos públicos. "raw" guarda los originales para poder volver a ellos.
@@ -308,7 +310,7 @@ let recent = load('lugares', []); // últimos lugares elegidos
 const showZone = () => { let [city, name] = cityOf(map.getCenter()); const last = recent[0]; if (last && dist(last, map.getCenter()) < 1500) name = last.name; $('zone-name').textContent = map.getZoom() < 9.5 || !name ? 'Elegir zona' : map.getZoom() < 12 ? city : name; };
 
 function choose(box, part) {
-  const here = inBox(box.id).filter(p => p.part === part);
+  const here = inBox(box.id).filter(p => p.part === part && !p.gone); // si el negocio anterior cerró, la casa queda libre para otro
   if (here.length === 1) return openPlace(here[0].id);
   if (!here.length) return form({ ...center(partsOf(box)[part]), box: box.id, part }, box);
   close(); sheet('Negocios en este cuadradito', ...here.map(p => item(p, STATUS[p.status][0])));
@@ -360,18 +362,18 @@ const length = pts => segments(pts).reduce((s, g) => s + g.slice(1).reduce((a, p
 function render() {
   applyEdits();
   const known = new Map(data.boxes.map(b => [b.id, b])), byBox = new Map();
-  for (const p of data.places) if (p.box) byBox.set(p.box, [...(byBox.get(p.box) || []), p]);
+  for (const p of alive()) if (p.box) byBox.set(p.box, [...(byBox.get(p.box) || []), p]);
   map.put('mark', data.boxes.flatMap(box => partsOf(box).map((shape, i) => {
     const p = byBox.get(box.id)?.find(x => x.part === i && filters[x.status]);
     return (p || box.parts > 1 || box.custom) && poly(shape, p ? { c: STATE_COLOR[p.status], l: '#10201a', n: p.name, s: p.status } : { c: '#fffaf0', l: '#8b907c' });
   })).filter(Boolean));
-  map.put('pins', data.places.filter(p => filters[p.status]).map(p => spot(p, { id: p.id, s: p.status, box: known.has(p.box), o: p.status === 'green' ? 3 : p.status === 'yellow' ? 2 : 1 })));
+  map.put('pins', alive().filter(p => filters[p.status]).map(p => spot(p, { id: p.id, s: p.status, box: known.has(p.box), o: p.status === 'green' ? 3 : p.status === 'yellow' ? 2 : 1 })));
   map.put('track', showTracks ? data.tracks.flatMap(t => segments(t.points)).filter(s => s.length > 1).map(s => path(s)) : []);
   for (const b of $('filters').children) {
-    const n = data.places.filter(p => p.status === b.dataset.s).length;
+    const n = alive().filter(p => p.status === b.dataset.s).length;
     b.setAttribute('aria-pressed', !!filters[b.dataset.s]); b.querySelector('b').textContent = n; b.setAttribute('aria-label', `${STATUS[b.dataset.s][0]}: ${n}`);
   }
-  const due = data.places.filter(p => p.remind_at && p.remind_at <= Date.now()).length + toWrite().length;
+  const due = alive().filter(p => p.remind_at && p.remind_at <= Date.now()).length + toWrite().length;
   $('badge').hidden = !due; $('badge').textContent = due;
   $('b-track').classList.toggle('rec', !!track); $('b-track').setAttribute('aria-label', track ? 'Detener recorrido' : 'Grabar recorrido');
   drawHouses(); drawShops(); drawRoute(); showSync();
@@ -598,7 +600,7 @@ function openShop(s) {
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), ...looks(() => s),
       route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } }),
       !s.gone && btn('circle-slash', 'Ya no existe', { onclick: () => setGone(s, true) })),
-    contactBox(s), facts, offerBox(s), check, iaBox(s),
+    editOf(s.src) && photoBox(s.src, s.name), contactBox(s), facts, offerBox(s), check, iaBox(s),
     el('p', { className: 'muted', textContent: s.own ? 'Este negocio lo agregó el equipo.' : 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
   if (check) check.addEventListener('leida', () => { facts.replaceChildren(factsBox(s)); about.replaceChildren(aboutBox(s)); });
 }
@@ -606,7 +608,7 @@ function openShop(s) {
 const tidy = (s, k) => /^(web|social)$/.test(k) ? toLink(s[k] || '') || '' : (s[k] || '').slice(0, { name: 120, tipo: 80, hace: 200, phone: 40, address: 160 }[k]); // los datos públicos pueden venir más largos o con enlaces rotos
 const editBody = s => ({ ...Object.fromEntries(EDITABLE.map(k => [k, tidy(s, k)])), lat: s.lat, lng: s.lng, gone: s.gone ? 1 : 0, own: s.own ? 1 : 0, author: data.user, at: Date.now() });
 function setGone(s, gone) {
-  const same = !gone && !s.own && s.raw && EDITABLE.every(k => tidy(s.raw, k) === tidy(s, k)); // sin nada más corregido, vuelve a los datos públicos
+  const same = !gone && !s.own && !editOf(s.src)?.photo && s.raw && EDITABLE.every(k => tidy(s.raw, k) === tidy(s, k)); // sin nada más corregido, vuelve a los datos públicos
   if (same) mutate('DELETE', 'edits', s.src); else mutate('PUT', 'edits', s.src, { ...editBody(s), gone: gone ? 1 : 0 });
   if (!gone) { openShop(shopBy(s.src) || { ...s, gone: false }); return toast('Volvió al mapa'); }
   close(); toast(`${s.name.slice(0, 40)} ya no sale en el mapa`, 'Deshacer', () => setGone(shopBy(s.src) || correct({ ...s }), false));
@@ -676,7 +678,7 @@ function routeBox() {
 }
 function today() {
   close(); active('b-hoy');
-  const rows = data.places.filter(p => p.remind_at).sort((a, b) => a.remind_at - b.remind_at), end = new Date().setHours(23, 59, 59, 999);
+  const rows = alive().filter(p => p.remind_at).sort((a, b) => a.remind_at - b.remind_at), end = new Date().setHours(23, 59, 59, 999);
   const due = rows.filter(p => p.remind_at <= end), later = rows.filter(p => p.remind_at > end), on = 'Notification' in window && Notification.permission === 'granted';
   const list = l => l.map(p => item(p, fmt(p.remind_at), p.remind_at <= Date.now()));
   const write = toWrite(), hot = data.demos.filter(d => d.author === data.user && d.seen_at > Date.now() - 2 * 864e5).sort((a, b) => b.seen_at - a.seen_at);
@@ -883,12 +885,12 @@ function writeBtn(p, step, after, short) {
 }
 const daysTo = t => { const d = Math.round((new Date(t).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5); return d <= 0 ? 'hoy' : d === 1 ? 'mañana' : `el ${new Date(t).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric' })}`; };
 function followCard(p) {
-  const n = nextWrite(p); if (!n) return null;
+  const n = !p.gone && nextWrite(p); if (!n) return null;
   const d = demoOf(p); if (LOCAL && d?.logo && !links.has(linkKey(d))) prepareLink(d).then(() => { const c = $('s-body').querySelector('.follow'); if (links.has(linkKey(d)) && c) c.replaceWith(followCard(p)); }, () => {});
   return el('div', { className: 'follow' }, el('p', {}, el('b', { textContent: n.due <= Date.now() ? 'Toca escribirle hoy' : `Toca escribirle ${daysTo(n.due)}` }), el('small', { textContent: `Mensaje ${n.step} de ${SEGUIR.length}` })),
     el('div', { className: 'row' }, writeBtn(p, n.step, () => openPlace(p.id)), btn('x', 'No seguir', { onclick: () => { addNote(p.id, 'Seguimiento terminado', p.status); openPlace(p.id); } })));
 }
-const toWrite = () => data.places.filter(p => p.created_by === data.user && !p.id.startsWith('ejemplo-')).map(p => [p, nextWrite(p)]).filter(([, n]) => n && n.due <= Date.now()).sort((a, b) => a[1].due - b[1].due);
+const toWrite = () => alive().filter(p => p.created_by === data.user && !p.id.startsWith('ejemplo-')).map(p => [p, nextWrite(p)]).filter(([, n]) => n && n.due <= Date.now()).sort((a, b) => a[1].due - b[1].due);
 
 let shared = null; // imagen que llegó con "Compartir" desde otra app
 function demoSheet(p) {
@@ -977,7 +979,7 @@ async function stash(id, blob) { // la imagen espera en el celular hasta que hay
 const sendImage = (id, url) => { edits++; queue({ method: 'PUT', url, id, photo: 1 }); };
 async function savePhoto(id, blob) {
   if (!await stash(id, blob)) return;
-  const p = data.places.find(x => x.id === id); if (p) p.photo = Date.now();
+  const p = data.places.find(x => x.id === id) || editOf(id); if (p) p.photo = Date.now();
   sendImage(id, `api/photos/${id}`);
 }
 const picker = (text, onPick) => {
@@ -987,12 +989,14 @@ const picker = (text, onPick) => {
   } });
   return el('label', { className: 'btn' }, icon('camera'), text, input);
 };
-function photoBox(p) {
-  const box = el('div', { className: 'photo' }), add = text => picker(text, async b => { await savePhoto(p.id, b); show(); toast('Foto guardada'); });
+// id: el local visitado o el negocio corregido o agregado. extra: de dónde tomar la foto si todavía no tiene una propia.
+function photoBox(id, name, extra) {
+  const box = el('div', { className: 'photo' }), add = text => picker(text, async b => { await savePhoto(id, b); show(); toast('Foto guardada'); });
   const show = async () => {
-    const cur = current(p), local = await (await (await store('fotos'))?.match(`local/${p.id}`))?.blob();
-    if (!cur.photo && !local) return box.replaceChildren(add('Foto de la fachada'));
-    const img = el('img', { alt: `Fachada de ${cur.name}`, src: local ? URL.createObjectURL(local) : `api/photos/${p.id}?v=${cur.photo}` });
+    const c = await store('fotos'); let found = null;
+    for (const k of [id, extra].filter(Boolean)) { const at = (data.places.find(x => x.id === k) || editOf(k))?.photo, local = await (await c?.match(`local/${k}`))?.blob(); if (at || local) { found = local ? URL.createObjectURL(local) : `api/photos/${k}?v=${at}`; break; } }
+    if (!found) return box.replaceChildren(add('Foto de la fachada'));
+    const img = el('img', { alt: `Fachada de ${name}`, src: found });
     img.onerror = () => img.replaceWith(el('p', { className: 'muted', textContent: 'La foto se verá cuando haya conexión.' }));
     box.replaceChildren(img, add('Cambiar foto'));
   };
@@ -1060,7 +1064,7 @@ function form(p, box, toAbout) {
     if (links.includes(null) || links.length > 20) return show('Revisa los enlaces: uno por línea, máximo 20.', made);
     const id = p.id || newId(), now = p.id ? current(p) : p;
     const body = { name: name.value.trim() || cat.value || 'Sin nombre', status, reason, lat: now.lat, lng: now.lng, box: now.box || null, part: now.part ?? 0,
-      website, links, ...(website !== (p.website || '') && { scan: null }), category: cat.value, contact: contact.value.trim(), phone: phone.value.trim(), address: address.value.trim(), email: email.value.trim(), uses: uses.value, about: about.value.trim(), src,
+      website, links, ...(website !== (p.website || '') && { scan: null }), category: cat.value, contact: contact.value.trim(), phone: phone.value.trim(), address: address.value.trim(), email: email.value.trim(), uses: uses.value, about: about.value.trim(), src, gone: p.gone ? 1 : 0,
       remind_at: rem.value ? new Date(rem.value).getTime() : null, created_at: p.created_at || Date.now() };
     if (box && !saved) mutate('PUT', 'boxes', box.id, { shape: box.shape, parts: box.parts, turn: box.turn, custom: box.custom });
     mutate('PUT', 'places', id, body);
@@ -1084,7 +1088,7 @@ const cutNote = box => box?.parts > 1 && !inBox(box.id).length && el('div', { cl
 const splash = (p, status) => { const e = el('div', { className: `splash ${status}` }, el('i')), m = new maplibregl.Marker({ element: e }).setLngLat(p).addTo(map); setTimeout(() => m.remove(), 1100); navigator.vibrate?.(25); };
 
 const addNote = (place_id, text, status) => mutate('PUT', 'notes', newId(), { place_id, text, status, at: Date.now() });
-const fields = p => ({ name: p.name, status: p.status, reason: p.reason || '', lat: p.lat, lng: p.lng, category: p.category, contact: p.contact, phone: p.phone, address: p.address || '', email: p.email || '', src: p.src || null, remind_at: p.remind_at, created_at: p.created_at, box: p.box || null, part: p.part ?? 0, website: p.website || '', links: p.links || [], uses: p.uses || '', about: p.about || '' });
+const fields = p => ({ name: p.name, status: p.status, reason: p.reason || '', lat: p.lat, lng: p.lng, category: p.category, contact: p.contact, phone: p.phone, address: p.address || '', email: p.email || '', src: p.src || null, remind_at: p.remind_at, created_at: p.created_at, box: p.box || null, part: p.part ?? 0, website: p.website || '', links: p.links || [], uses: p.uses || '', about: p.about || '', gone: p.gone ? 1 : 0 });
 const current = p => data.places.find(x => x.id === p.id) || p;
 
 const webView = s => [
@@ -1121,7 +1125,7 @@ function aboutBox(p) {
   const fix = el('button', { className: 'btn fix', onclick: () => { if (!leave()) return; if (!p.created_by) return correctForm(p); form(current(p), null, true); } }, icon('pencil'), tipo || own ? 'Corregir' : 'Escribir qué es');
   return el('div', { className: 'about' }, el('div', { className: 'head' }, el('strong', { textContent: own || tipo || 'No sabemos qué hace' }), fix), !own && hace && el('p', { textContent: hace }),
     said && said !== own ? el('p', {}, el('span', { className: 'muted', textContent: 'Su web dice: ' }), said) : null,
-    !tipo && !own && !said ? el('p', { textContent: 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null,
+    !tipo && !own && !said ? el('p', { textContent: e?.own ? 'Anota a qué se dedica para que el equipo lo sepa.' : 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null,
     e && !own && !e.gone ? el('p', { className: 'muted', textContent: `${e.own ? 'Agregado' : 'Corregido'} por ${e.author}, ${fmt(e.at)}` }) : null);
 }
 // Un negocio que falta en el mapa: se agrega para visitarlo después.
@@ -1139,15 +1143,18 @@ function correctForm(s, fresh) {
   const twins = el('div'), near = () => { if (!fresh) return; const rows = name.value.trim().length > 2 ? suggest(at, name.value) : []; twins.replaceChildren(...(rows.length ? [el('p', { className: 'muted', textContent: '¿Es uno de estos? Ya está en el mapa.' }), ...rows.map(([d, x]) => shopRow(x, d))] : [])); };
   if (fresh) name.addEventListener('input', near);
   const where = s.own && el('div', {}, el('p', { textContent: 'Toca el mapa para poner el punto en su lugar.' }), btn('locate-fixed', 'Estoy aquí, usar mi ubicación', { type: 'button', className: 'btn wide', onclick: async () => { const p = await position(); if (!p || !twins.isConnected) return; spotAt(p); showPoint(at, 18); near(); } }));
-  const f = el('form', { noValidate: true }, where, ...(fresh ? [field('Nombre', name), twins] : []), field('Qué es', tipo), field('Qué hace', hace), field('Rubro', rubro), !fresh && field('Nombre', name), field('Teléfono o celular', phone), field('Página web', web), field('Red social', social), field('Dirección', address),
+  let photo = null; const shot = fresh || !editOf(s.src) ? el('div', { className: 'photo' }) : photoBox(s.src, s.name);
+  const shoot = text => picker(text, b => { photo = b; dirty = true; shot.replaceChildren(el('img', { alt: 'Foto de la fachada', src: URL.createObjectURL(b) }), shoot('Cambiar foto')); }); if (!shot.childNodes.length && (fresh || !editOf(s.src))) shot.append(shoot('Foto de la fachada'));
+  const f = el('form', { noValidate: true }, where, ...(fresh ? [field('Nombre', name), twins, shot] : []), field('Qué es', tipo), field('Qué hace', hace), field('Rubro', rubro), !fresh && field('Nombre', name), !fresh && shot, field('Teléfono o celular', phone), field('Página web', web), field('Red social', social), field('Dirección', address),
     !fresh && s.own && btn('trash-2', 'Borrar este negocio', { type: 'button', className: 'btn wide danger', onclick: () => { if (!confirm(`¿Borrar "${s.name}"?`)) return; if (route) { route.stops = route.stops.filter(x => x.src !== s.src); setRoute(route); } mutate('DELETE', 'edits', s.src); close(); toast('Negocio borrado'); } }),
     !s.own && editOf(s.src) && btn('history', 'Volver a los datos públicos', { type: 'button', className: 'btn wide', onclick: () => { if (!confirm('¿Quitar la corrección y volver a los datos públicos?')) return; dirty = false; mutate('DELETE', 'edits', s.src); openShop(shopBy(s.src) || s); toast('Volvieron los datos públicos'); } }),
     el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: fresh ? 'Agregar negocio' : 'Guardar corrección' })));
-  f.onsubmit = e => {
+  f.onsubmit = async e => {
     e.preventDefault();
     if (!name.value.trim()) { toast('Escribe el nombre del negocio.'); return name.focus(); }
     const w = toLink(web.value), n = toLink(social.value); if (w === null || n === null) { toast('Ese enlace no parece una dirección válida.'); return (w === null ? web : social).focus(); }
     dirty = false; mutate('PUT', 'edits', s.src, { name: name.value.trim(), tipo: tipo.value.trim(), hace: hace.value.trim(), rubro: rubro.value, phone: phone.value.trim(), web: w, social: n, address: address.value.trim(), ...at, gone: s.gone ? 1 : 0, own: s.own ? 1 : 0, author: data.user, at: Date.now() });
+    if (photo) await savePhoto(s.src, photo);
     openShop(shopBy(s.src) || correct(s)); toast(fresh ? 'Agregado. Ya sale en Por visitar' : LOCAL ? 'Corrección guardada en este celular' : 'Corregido para todo el equipo');
   };
   sheet(fresh ? 'Agregar negocio' : 'Corregir datos', f); if (s.name) near(); if (!s.own) tipo.focus({ preventScroll: true });
@@ -1212,10 +1219,19 @@ function webBox(p) {
   return box;
 }
 
+// Un local visitado que cerró: sale del mapa, de los avisos y del seguimiento, y conserva fotos, comentarios y resultados.
+function closePlace(id, gone) {
+  const old = data.places.find(x => x.id === id); if (!old) return;
+  const before = fields(old), note = newId();
+  mutate('PUT', 'places', id, { ...before, gone: gone ? 1 : 0, ...(gone && { remind_at: null }) });
+  mutate('PUT', 'notes', note, { place_id: id, text: gone ? 'Ya no existe' : 'Sí existe, sigue atendiendo', status: old.status, at: Date.now() });
+  if (!gone) { openPlace(id); return toast('Volvió al mapa'); }
+  close(); toast('Salió del mapa. Su historial sigue en Visitados', 'Deshacer', () => { mutate('PUT', 'places', id, before); mutate('DELETE', 'notes', note); openPlace(id); });
+}
 function openPlace(id) {
   const p = data.places.find(x => x.id === id); if (!p) return;
   close(); setFollow(false); showPoint(p, 17.6);
-  const box = boxOf(p); if (box) highlight(partsOf(box)[p.part] || box.shape, STATE_COLOR[p.status]);
+  const box = boxOf(p); if (box && !p.gone) highlight(partsOf(box)[p.part] || box.shape, STATE_COLOR[p.status]);
   let status = p.status;
   const text = el('textarea', { required: true, maxLength: 2000, placeholder: '¿Qué pasó en esta visita?' });
   const f = el('form', {}, colors(status, p.reason, (s, r) => {
@@ -1226,14 +1242,16 @@ function openPlace(id) {
   const notes = data.notes.filter(n => n.place_id === id).sort((a, b) => b.at - a.at), rubro = RUBROS.find(r => r.name === p.category)?.key;
   sheet(p.name,
     el('p', { className: 'muted', textContent: [p.category, p.contact, p.address].filter(Boolean).join(' · ') || 'Sin más datos' }),
+    p.gone ? el('div', { className: 'back late' }, el('span', { textContent: 'Ya no existe' }), el('button', { className: 'btn', textContent: 'Sí existe', onclick: () => closePlace(id, false) })) : null,
     p.remind_at && el('div', { className: `back${p.remind_at <= Date.now() ? ' late' : ''}` }, el('span', { textContent: `Volver: ${fmt(p.remind_at)}` }),
       el('button', { className: 'btn', textContent: 'Ya volví', onclick: () => { mutate('PUT', 'places', id, { ...fields(data.places.find(x => x.id === id) || p), remind_at: null }); openPlace(id); } })),
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
     aboutBox({ ...p, rubro }), followCard({ ...p, rubro }), contactBox({ ...p, rubro }),
     f, el('h3', { textContent: 'Historial' }),
     ...(notes.length ? notes.map(n => el('div', { className: 'note' }, el('small', {}, dot(n.status), `${n.author}, ${fmt(n.at)}`), n.text)) : [el('p', { className: 'muted', textContent: `Lo marcó ${p.created_by}, ${fmt(p.created_at)}. Todavía no hay comentarios.` })]),
-    factsBox({ ...p, rubro }), photoBox(p), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p), iaBox({ ...p, rubro }),
+    factsBox({ ...p, rubro }), photoBox(p.id, p.name, p.src), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p), iaBox({ ...p, rubro }),
     el('div', { className: 'row' }, ...looks(() => p), box && btn('layers', 'Dividir cuadro', { onclick: () => leave() && divide(box) }),
+      !p.gone && btn('circle-slash', 'Ya no existe', { onclick: () => leave() && closePlace(id, true) }),
       btn('trash-2', 'Borrar', { className: 'btn danger', onclick: () => { if (confirm(`¿Borrar "${p.name}", su foto y sus comentarios?`)) { mutate('DELETE', 'places', id); close(); } } })));
 }
 
@@ -1245,12 +1263,12 @@ $('b-list').onclick = () => {
   if (!tab('b-list')) return;
   let state = ''; const cities = [...new Set(data.places.map(p => cityOf(p)[0]))].sort();
   const q = el('input', { type: 'search', placeholder: 'Nombre, rubro, contacto o vendedor', 'aria-label': 'Buscar' }), out = el('div');
-  const only = el('select', { 'aria-label': 'Más filtros' }, ...[['', 'Todos los locales'], ...cities.map(c => [`en ${c}`, `Solo ${c}`]), ['mio', 'Los que marqué yo'], ['none', 'Sin página web'], ['todo', 'Con mejoras para ofrecer'], ['demo', 'Con demo preparada'], ['mine', 'Con webs que hicimos']].map(([value, textContent]) => el('option', { value, textContent })));
-  const pass = { '': () => true, ...Object.fromEntries(cities.map(c => [`en ${c}`, p => cityOf(p)[0] === c])), mio: p => p.created_by === data.user, none: p => !p.website, todo: p => p.scan?.missing.length, mine: p => p.links?.length, demo: p => demoOf(p) };
+  const only = el('select', { 'aria-label': 'Más filtros' }, ...[['', 'Todos los locales'], ...cities.map(c => [`en ${c}`, `Solo ${c}`]), ['mio', 'Los que marqué yo'], ['none', 'Sin página web'], ['todo', 'Con mejoras para ofrecer'], ['demo', 'Con demo preparada'], ['gone', 'Los que ya no existen'], ['mine', 'Con webs que hicimos']].map(([value, textContent]) => el('option', { value, textContent })));
+  const pass = { '': () => true, ...Object.fromEntries(cities.map(c => [`en ${c}`, p => cityOf(p)[0] === c])), mio: p => p.created_by === data.user, none: p => !p.website, todo: p => p.scan?.missing.length, mine: p => p.links?.length, demo: p => demoOf(p), gone: p => p.gone };
   const paintList = () => {
     const rows = data.places.filter(p => (!state || p.status === state) && pass[only.value](p) && plain([p.name, p.category, p.contact, p.phone, p.address, p.created_by].join(' ')).includes(plain(q.value)))
-      .sort((a, b) => me ? dist(me, a) - dist(me, b) : b.created_at - a.created_at);
-    out.replaceChildren(...(rows.length ? rows.slice(0, 200).map(p => item(p, [p.reason || STATUS[p.status][0], p.category, p.created_by].filter(Boolean).join(' · '))) : [el('p', { className: 'muted', textContent: data.places.length ? 'Ningún local coincide.' : 'Aún no hay locales. Acércate en el mapa y toca el cuadradito de una tienda.' })]));
+      .sort((a, b) => (a.gone || 0) - (b.gone || 0) || (me ? dist(me, a) - dist(me, b) : b.created_at - a.created_at));
+    out.replaceChildren(...(rows.length ? rows.slice(0, 200).map(p => item(p, [p.gone && 'Ya no existe', p.reason || STATUS[p.status][0], p.category, p.created_by].filter(Boolean).join(' · '))) : [el('p', { className: 'muted', textContent: data.places.length ? 'Ningún local coincide.' : 'Aún no hay locales. Acércate en el mapa y toca el cuadradito de una tienda.' })]));
     if (rows.length > 200) out.append(el('p', { className: 'muted', textContent: `Se muestran 200 de ${rows.length}. Usa el buscador.` }));
   };
   q.oninput = only.onchange = paintList; paintList();
@@ -1280,7 +1298,7 @@ function week(n) {
 async function backup() {
   const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, edits: data.edits, images: {} }, c = await store('fotos'), k = await store('demos');
   const read = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
-  for (const p of data.places.filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
+  for (const p of [...data.places, ...data.edits].filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
   for (const d of data.demos.filter(d => d.logo)) { const b = await (await k?.match(`api/demo/${d.id}/logo`) || await fetch(`api/demo/${d.id}/logo`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[d.id] = await read(b); }
   const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' })), download: `visitas-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); toast('Copia guardada en tus descargas');
 }
@@ -1294,7 +1312,7 @@ async function restore(file) {
     for (const n of b.notes) mutate('PUT', 'notes', n.id, { place_id: n.place_id, text: n.text, status: n.status, at: n.at });
     for (const t of b.tracks) mutate('PUT', 'tracks', t.id, { at: t.at, points: t.points });
     for (const { id, ...d } of b.demos) { const i = image(id); if (i) { await (await store('demos'))?.put(`api/demo/${id}/logo`, new Response(i)); await stash(id, i); } mutate('PUT', 'demos', id, d); if (i) sendImage(id, `api/logos/${id}`); }
-    for (const { id, ...e } of b.edits || []) mutate('PUT', 'edits', id, e);
+    for (const { id, ...e } of b.edits || []) { mutate('PUT', 'edits', id, e); const i = image(id); if (i) await savePhoto(id, i); }
     toast(`Listo: ${b.places.length} locales cargados`);
   } catch { toast('Ese archivo no es una copia del mapa de visitas.'); }
 }
