@@ -1,6 +1,6 @@
 // Guarda la app y el dibujo del mapa ya visto para usarlos sin internet. Los datos no pasan por aquí.
-const APP = 'app-v9', MAP = 'mapa-v2', ROOT = new URL('./', self.location).pathname;
-const FILES = ['', 'app.css', 'app.js', 'mapa.js', 'rubros.js', 'tipos.js', 'lugares.json', 'zonas.js', 'icons.js', 'local.js', 'sectores.js', 'ejemplos.json', 'casas/lista.json', 'demos.js', 'seguir.js', 'guion.js', 'demo.html', 'demo.js', 'demo.css', 'vendor/qrcode.js', 'vendor/maplibre-gl-csp.js', 'vendor/maplibre-gl-csp-worker.js', 'vendor/maplibre-gl.css', 'fonts/onest.woff2', 'fonts/medium/0-255.pbf', 'manifest.webmanifest', 'icon-192.png'].map(f => ROOT + f);
+const APP = 'app-v10', MAP = 'mapa-v2', ROOT = new URL('./', self.location).pathname;
+const FILES = ['', 'app.css', 'app.js', 'mapa.js', 'rubros.js', 'tipos.js', 'lugares.json', 'zonas.js', 'icons.js', 'local.js', 'sectores.js', 'ejemplos.json', 'casas/lista.json', 'demos.js', 'seguir.js', 'guion.js', 'venta.js', 'demo.html', 'demo.js', 'demo.css', 'vendor/qrcode.js', 'vendor/maplibre-gl-csp.js', 'vendor/maplibre-gl-csp-worker.js', 'vendor/maplibre-gl.css', 'fonts/onest.woff2', 'fonts/medium/0-255.pbf', 'manifest.webmanifest', 'icon-192.png'].map(f => ROOT + f);
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(APP).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (/^(app|mapa)-/.test(k) && k !== APP && k !== MAP) await caches.delete(k);

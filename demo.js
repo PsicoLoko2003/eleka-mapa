@@ -16,7 +16,7 @@ if (id) {
 } else d = demoUnpack(location.hash.slice(1));
 if (!d || !DEMOS[d.rubro]) { $('strip').remove(); $('who').remove(); return $('page').append(el('div', { className: 'gone' }, el('h1', { textContent: 'Esta demostración ya no está disponible' }), el('p', { textContent: 'Pídele un enlace nuevo a la persona de ELEKA que te visitó.' }))); }
 
-const [line1, line2, role, , , , ...services] = DEMOS[d.rubro], rubro = RUBROS.find(r => r.key === d.rubro), t = demoTema(d);
+const base = DEMOS[d.rubro], x = demoExtra(d.extra), role = base[2], services = x.srv || base.slice(6), [line1, line2] = x.l1 ? [x.l1, x.l2 || ''] : base, rubro = RUBROS.find(r => r.key === d.rubro), t = demoTema(d);
 for (const [k, v] of Object.entries(t)) if (typeof v === 'string') document.documentElement.style.setProperty(`--${k}`, v);
 document.body.classList.toggle('dark', t.dark);
 document.title = `${d.name}, demostración de ELEKA`;
@@ -27,10 +27,10 @@ const day = n => { const x = new Date(); x.setHours(0, 0, 0, 0); x.setDate(x.get
 const dayName = n => n === 0 ? 'Hoy' : n === 1 ? 'Mañana' : day(n).toLocaleDateString('es-PE', { weekday: 'long' }).replace(/^./, c => c.toUpperCase());
 const longDay = n => (n < 2 ? `${dayName(n).toLowerCase()}, ` : '') + day(n).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' }).replace(',', '');
 const clock = m => `${Math.floor((m + 660) % 720 / 60) + 1}:${String(m % 60).padStart(2, '0')} ${m < 720 ? 'a. m.' : 'p. m.'}`.replace(/ /g, '\u00a0');
-const staff = [`${role} 1`, `${role} 2`];
+const staff = x.staff || [`${role} 1`, `${role} 2`];
 
 // Agenda de ejemplo: horas ocupadas fijas por día, siempre las mismas.
-const OPEN = 600, SHUT = 1200, bookings = [];
+const OPEN = x.open ?? 600, SHUT = x.shut ?? 1200, bookings = [];
 for (let n = 0; n < 7; n++) staff.forEach((s, w) => { let m = OPEN + 30 * ((n + w) % 3); for (let i = 0; i < 4; i++) { const [name, min] = services[(n + w + i) % services.length]; if (m + min > SHUT) break; bookings.push({ n, s, m, min, name, who: `Cliente de ejemplo ${i * 2 + w + 1}` }); m += Math.ceil(min / 30) * 30 + 30 * (1 + (n + i + w) % 3); } });
 const nowM = () => { const x = new Date(); return x.getHours() * 60 + x.getMinutes(); };
 const free = (n, s, m, min) => m + min <= SHUT && (n > 0 || m > nowM() + 15) && !bookings.some(b => b.n === n && b.s === s && m < b.m + b.min && b.m < m + min);
@@ -40,10 +40,11 @@ const first = min => { for (let n = 0; n < 7; n++) { const s = slots(n, min).fin
 function client() {
   const [n, m] = first(services[0][1]), cta = el('button', { className: 'cta', onclick: () => book() }, 'Reservar mi cita', icon('chevron-right', 2.4));
   $('page').replaceChildren(
-    el('header', {}, logo(), el('div', {}, el('strong', { textContent: d.name }), el('small', { textContent: rubro.name }))),
+    el('header', {}, logo(), el('div', {}, el('strong', { textContent: d.name }), el('small', { textContent: rubro.name }))), x.promo ? el('p', { className: 'promo', textContent: x.promo }) : '',
     el('section', { className: 'hero' }, el('div', { className: 'photo' }, el('img', { src: `demo/${d.rubro}.webp`, alt: `Foto de ejemplo: ${rubro.name.toLowerCase()}` })),
       el('div', { className: 'say' }, el('h1', {}, `${line1} `, el('em', { textContent: line2 })), el('p', { className: 'next' }, `${services[0][0]}, ${services[0][1]} min. `, el('b', { textContent: `Libre ${dayName(n).toLowerCase()} a las ${clock(m)}` })), cta)),
     el('section', { className: 'list' }, el('h2', { textContent: 'Elige tu servicio' }), ...services.map(([name, min]) => el('button', { className: 'srv', onclick: () => book([name, min]) }, el('span', { textContent: name }), el('small', { textContent: `${min} min` }), icon('chevron-right')))),
+    x.about || x.dir || x.home || x.open != null ? el('section', { className: 'list info' }, el('h2', { textContent: 'Sobre nosotros' }), x.about && el('p', { textContent: x.about }), x.open != null && el('p', {}, el('b', { textContent: 'Horario: ' }), `${clock(OPEN)} a ${clock(SHUT)}`), x.dir && el('p', {}, el('b', { textContent: 'Dirección: ' }), x.dir), x.home && el('p', {}, el('b', { textContent: 'También vamos a tu casa.' }))) : '',
     foot());
 }
 const foot = () => el('footer', {}, el('p', { textContent: `Demostración preparada por ELEKA para ${d.name}. No es su página oficial. Servicios, horarios, clientes y fotos son de ejemplo.` }), el('a', { href: $('want').href, target: '_blank', rel: 'noopener', textContent: 'Lo quiero para mi negocio' }));
@@ -93,4 +94,5 @@ const set = v => { for (const b of $('who').children) b.setAttribute('aria-press
 $('v-client').onclick = () => { set('v-client'); client(); scrollTo(0, 0); };
 $('v-owner').onclick = () => owner();
 client(); document.body.classList.add('ready');
+addEventListener('hashchange', () => location.reload()); // la vista previa de la app cambia la dirección
 })();

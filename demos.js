@@ -42,13 +42,23 @@
     return null;
   };
   const webp = b => { const n = b.length + (b.length & 1), o = new Uint8Array(20 + n), v = new DataView(o.buffer); o.set([82, 73, 70, 70]); v.setUint32(4, 12 + n, true); o.set([87, 69, 66, 80, 86, 80, 56, 32], 8); v.setUint32(16, b.length, true); o.set(b, 20); return `data:image/webp;base64,${btoa(chars(o))}`; };
-  const facts = d => JSON.stringify([d.name, d.rubro, d.color || '', d.accent || '']);
+  // Lo que se cambió para este negocio. Solo se guarda lo que tenga; el resto sale del rubro.
+  const demoExtra = o => {
+    const out = {}, t = (k, max) => { const v = typeof o?.[k] === 'string' ? o[k].replace(/\s+/g, ' ').trim().slice(0, max) : ''; if (v) out[k] = v; };
+    t('l1', 44); t('l2', 44); t('about', 280); t('dir', 100); t('promo', 100);
+    const srv = (Array.isArray(o?.srv) ? o.srv : []).filter(x => Array.isArray(x) && typeof x[0] === 'string' && x[0].trim()).slice(0, 10).map(([n, m]) => [n.trim().slice(0, 40), Math.min(480, Math.max(5, Math.round(Number(m)) || 30))]); if (srv.length) out.srv = srv;
+    const staff = (Array.isArray(o?.staff) ? o.staff : []).filter(x => typeof x === 'string' && x.trim()).slice(0, 4).map(x => x.trim().slice(0, 24)); if (staff.length) out.staff = [...new Set(staff)];
+    const a = Math.round(Number(o?.open)), b = Math.round(Number(o?.shut)); if (o?.open != null && o?.shut != null && a >= 0 && b <= 1440 && b - a >= 60) { out.open = a - a % 30; out.shut = b - b % 30; }
+    if (o?.home === true) out.home = true;
+    return out;
+  };
+  const facts = d => { const x = demoExtra(d.extra); return JSON.stringify([d.name, d.rubro, d.color || '', d.accent || '', ...(Object.keys(x).length ? [x] : [])]); };
   // Un QR guarda números casi sin desperdicio. Por eso la demo viaja como un solo número: datos, un cero y el logo.
   const digits = (d, logo) => { let h = '0x1'; for (const x of [...new TextEncoder().encode(facts(d)), 0, ...(logo || [])]) h += x.toString(16).padStart(2, '0'); return BigInt(h).toString(); };
   const fromDigits = s => { const h = BigInt(s).toString(16).slice(1), b = Uint8Array.from(h.match(/../g), x => parseInt(x, 16)), z = b.indexOf(0); return [JSON.parse(new TextDecoder().decode(b.subarray(0, z))), z + 1 < b.length ? webp(b.slice(z + 1)) : '']; };
   Object.assign(globalThis, {
     demoCore: core, demoWebp: webp, demoDigits: digits,
-    DEMOS: D, demoTema: tema, demoInitials: initials, isHex,
+    DEMOS: D, demoExtra, demoTema: tema, demoInitials: initials, isHex,
     ELEKA_WHATSAPP: '51904753738', // número público de service.eleka.me
     // La versión sin servidor lleva los datos dentro del enlace.
     demoPack: (d, logo) => b64(facts(d)) + (logo ? `.${logo.replace(/^data:image\/(\w+);base64,/, '$1.').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}` : ''),
@@ -57,8 +67,8 @@
         let parts, logo;
         if (/^n\d{20,6000}$/.test(s)) [parts, logo] = fromDigits(s.slice(1));
         else { const [text, type, image] = s.split('.'); parts = JSON.parse(unb64(text)); logo = image ? `data:image/${type};base64,${image.replace(/-/g, '+').replace(/_/g, '/')}` : ''; }
-        const [name, rubro, color, accent] = parts;
-        return typeof name === 'string' && name && Object.hasOwn(D, rubro) ? { name: name.slice(0, 80), rubro, color, accent, logo: /^data:image\/(webp|png|jpeg);base64,[\w+/=]+$/.test(logo) ? logo : '' } : null;
+        const [name, rubro, color, accent, extra] = parts;
+        return typeof name === 'string' && name && Object.hasOwn(D, rubro) ? { name: name.slice(0, 80), rubro, color, accent, extra: demoExtra(extra), logo: /^data:image\/(webp|png|jpeg);base64,[\w+/=]+$/.test(logo) ? logo : '' } : null;
       } catch { return null; }
     },
   });

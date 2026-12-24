@@ -171,3 +171,21 @@ a.main{text-decoration:none}.offer .main+.row,.offer .demo-card+.row{margin-top:
 .place+input,#s-body>input[type=search]+.two{margin-top:10px}
 .about .head{flex-wrap:nowrap;align-items:flex-start;gap:12px}.about .head strong{overflow-wrap:anywhere}.fix{flex:none;min-height:44px;padding:0 12px;font-size:14px}.return{margin-bottom:8px}
 #b-add .ic{padding:7px 20px;border-radius:16px;margin-top:-4px}
+
+/* Vender ahí mismo */
+.sellbox{border:2px solid var(--ink);border-radius:16px;padding:12px 14px;margin-top:14px}.sellbox.sold{border-color:var(--green)}
+.soldbox{background:#e3f4e8;border-radius:16px;padding:12px 16px;margin:12px 0 4px}.soldbox strong{font-size:18px;color:#0c6b38}.soldbox p{margin:2px 0 0}
+.bigsum{background:var(--shop);color:#fff;border-radius:18px;padding:16px 18px;margin-top:18px}.bigsum p{margin:0}.bigsum strong{display:block;font-size:32px;line-height:1.15;letter-spacing:-.02em;margin:2px 0;font-variant-numeric:tabular-nums}.bigsum small{display:block;margin-top:10px;font-size:13px;color:#d6e2da}.bigsum .need{margin-top:10px;font-weight:600;color:var(--mint)}.bigsum[hidden]{display:none}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.shots figure{margin:0;min-width:0}.shots figcaption{font-weight:650;margin-bottom:6px}
+.shot{height:300px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--tint);display:flex;flex-direction:column;justify-content:center;position:relative}.shot>p{padding:0 12px;text-align:center;font-size:15px;color:var(--soft)}.shot>img{width:100%;flex:1;min-height:0;object-fit:cover;object-position:top}.shot>.btn{margin:8px;font-size:14px;padding:0 8px}
+.frame{width:100%;height:100%;overflow:hidden;min-height:0}.frame iframe{border:0;display:block;background:#fff;pointer-events:none;transform-origin:0 0}
+.stage{height:430px;border:1px solid var(--line);border-radius:18px;overflow:hidden;margin-top:14px;background:#fff}
+.stage .frame iframe{pointer-events:auto}
+.versus>div{display:grid;grid-template-columns:1fr 64px 84px;align-items:center;gap:6px;border-top:1px solid var(--line);min-height:52px}.versus .vh{border:0;min-height:30px;font-size:14px;text-align:center}.versus button,.versus>div>i{display:grid;place-items:center;min-height:44px;font-style:normal}.versus .yes{color:var(--green)}.versus .no{color:#b3230f}.versus button{border:1px solid var(--line);border-radius:12px;background:#fff}
+.modes{display:grid;gap:8px;margin-top:18px}.modes button{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:0 12px;text-align:left;border:2px solid var(--line);border-radius:16px;padding:11px 16px;background:#fff}.modes span{font-weight:600;grid-row:span 2;align-self:center}.modes strong{font-size:20px;text-align:right;font-variant-numeric:tabular-nums}.modes small{color:var(--soft);text-align:right;font-size:14px}.modes [aria-pressed=true]{border-color:var(--ink);background:var(--tint)}
+#s-body .inc{list-style:none;padding:0;margin:4px 0 10px}.inc li{display:flex;gap:9px;align-items:center;padding:4px 0}.inc .ic{color:var(--green)}.inc svg{width:18px;height:18px;display:block}
+.dom{border-top:1px solid var(--line);padding:12px 0}.dom>div:first-child{display:flex;justify-content:space-between;align-items:center;gap:10px}.dom strong{overflow-wrap:anywhere}.dom .pill{flex:none}.dom .row{margin-top:8px}.dom .row[hidden]{display:none}
+.task{border-top:1px solid var(--line);min-height:52px;margin:0}.goal+p+.task,.goal+.task{margin-top:14px}
+.srvrow{display:grid;grid-template-columns:1fr 68px auto 44px;gap:6px;align-items:center;margin-top:8px}.srvrow input{margin:0}.srvrow button{display:grid;place-items:center;min-height:44px}
+.price summary span small{display:block;color:var(--soft);font-weight:400;font-size:14px}#s-body .price{margin-top:0}
+.range{display:grid;grid-template-columns:92px 1fr 1fr;gap:8px;align-items:center;padding:4px 0}.range.one{grid-template-columns:92px 1fr}.range input{margin:0}.addx{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:12px}.addx input{margin:0}

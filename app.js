@@ -61,7 +61,7 @@ const toast = (m, action, go) => {
 };
 
 /* ---------- datos y sincronización ---------- */
-let data = { boxes: [], moves: [], demos: [], edits: [], ...load('data', { rev: 0, places: [], notes: [], tracks: [] }) };
+let data = { boxes: [], moves: [], demos: [], edits: [], sales: [], config: [], ...load('data', { rev: 0, places: [], notes: [], tracks: [] }) };
 let outbox = load('outbox', []);
 let edits = 0, flushing = false, offline = false;
 const store = name => window.caches?.open(name).catch(() => null);
@@ -109,7 +109,7 @@ async function sync() {
       outbox.shift(); save('outbox', outbox);
     }
     const mark = edits, d = await call('GET', `api/data?rev=${data.rev}`);
-    if (!d.same && mark === edits) { data = { demos: [], edits: [], ...d }; save('data', data); render(); }
+    if (!d.same && mark === edits) { data = { demos: [], edits: [], sales: [], config: [], ...d }; save('data', data); render(); }
     offline = false; $('login').hidden = true; loadHouses();
   } catch (e) {
     if (e.code === 401) $('login').hidden = false; else offline = true;
@@ -600,7 +600,7 @@ function openShop(s) {
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), ...looks(() => s),
       route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } }),
       !s.gone && btn('circle-slash', 'Ya no existe', { onclick: () => setGone(s, true) })),
-    editOf(s.src) && photoBox(s.src, s.name), contactBox(s), facts, offerBox(s), check, iaBox(s),
+    editOf(s.src) && photoBox(s.src, s.name), contactBox(s), !s.gone && sellBox(s), facts, offerBox(s), check, iaBox(s),
     el('p', { className: 'muted', textContent: s.own ? 'Este negocio lo agregó el equipo.' : 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
   if (check) check.addEventListener('leida', () => { facts.replaceChildren(factsBox(s)); about.replaceChildren(aboutBox(s)); });
 }
@@ -684,6 +684,7 @@ function today() {
   const write = toWrite(), hot = data.demos.filter(d => d.author === data.user && d.seen_at > Date.now() - 2 * 864e5).sort((a, b) => b.seen_at - a.seen_at);
   sheet('Hoy', goalBox(), hot.length ? el('section', {}, el('h3', { textContent: 'Vieron su demo' }), ...hot.slice(0, 6).map(d => { const b = el('button', { className: 'who demo-card', onclick: () => openDemoOf(d) }, logoView(d), el('span', {}, el('strong', { textContent: d.name }), el('small', { textContent: `${d.views === 1 ? '1 vez' : `${d.views} veces`}, la última ${fmt(d.seen_at)}` })), icon('chevron-right')); paintDemo(b, d); return b; })) : null,
     write.length ? el('section', {}, el('h3', { textContent: 'Toca escribirles' }), ...write.slice(0, 15).map(([p, n]) => el('div', { className: 'write' }, item(p, `Mensaje ${n.step} de ${SEGUIR.length}`), writeBtn(p, n.step, today, true)))) : null,
+    toDeliver().length ? el('section', {}, el('h3', { textContent: 'Por entregar' }), ...toDeliver().slice(0, 5).map(saleRow)) : null,
     due.length ? el('section', {}, el('h3', { textContent: 'Toca volver' }), ...list(due)) : null, route ? routeBox() : planner(),
     later.length ? el('section', {}, el('h3', { textContent: 'Próximas vueltas' }), ...list(later)) : null,
     !LOCAL && !on && btn('bell', 'Avisarme cuando toque volver', { className: 'btn wide', onclick: enablePush }));
@@ -765,7 +766,7 @@ const demoOf = p => data.demos.find(d => (p.src && d.src === p.src) || (p.id && 
 const demoUrl = d => new URL(LOCAL ? `demo.html#${demoPack(d)}` : `d/${d.id}`, document.baseURI).href;
 const logoBlob = async d => d.logo ? (await (await store('demos'))?.match(`api/demo/${d.id}/logo`))?.blob() : null;
 // Sin servidor el logo viaja dentro del enlace y del QR, reducido hasta que quepa.
-const links = new Map(), linkKey = d => [d.id, d.logo, d.name, d.color, d.accent, d.rubro].join(), demoLink = d => links.get(linkKey(d))?.send || demoUrl(d);
+const links = new Map(), linkKey = d => [d.id, d.logo, d.name, d.color, d.accent, d.rubro, JSON.stringify(d.extra || {})].join(), demoLink = d => links.get(linkKey(d))?.send || demoUrl(d);
 async function prepareLink(d) {
   if (!LOCAL || !d.logo || links.has(linkKey(d))) return;
   const b = await logoBlob(d); if (!b) return; const img = await createImageBitmap(b);
@@ -895,7 +896,7 @@ const toWrite = () => alive().filter(p => p.created_by === data.user && !p.id.st
 let shared = null; // imagen que llegó con "Compartir" desde otra app
 function demoSheet(p) {
   close(); setFollow(false); save('draft', p); $('toast').hidden = true;
-  const old = demoOf(p), d = { id: old?.id || newId().slice(0, 12), src: p.src || null, place_id: p.id || old?.place_id || null, name: old?.name || p.name, rubro: old?.rubro || (DEMOS[p.rubro] ? p.rubro : 'salon'), color: old?.color || '', accent: old?.accent || '', logo: old?.logo || null };
+  const old = demoOf(p), d = { id: old?.id || newId().slice(0, 12), src: p.src || null, place_id: p.id || old?.place_id || null, name: old?.name || p.name, rubro: old?.rubro || (DEMOS[p.rubro] ? p.rubro : 'salon'), color: old?.color || '', accent: old?.accent || '', logo: old?.logo || null, extra: old?.extra || {} };
   let crop = null, picked = !!old?.color;
   const logo = logoView(d), title = el('strong'), small = el('small'), say = el('p'), prev = el('div', { className: 'dprev', 'aria-hidden': 'true' }, el('div', { className: 'dhead' }, logo, el('span', {}, title, small)), say, el('b', { textContent: 'Reservar mi cita' }));
   const paint = () => { paintDemo(prev, d); prev.classList.toggle('dark', demoTema(d).dark); title.textContent = d.name; small.textContent = rubroBy(d.rubro).name; say.replaceChildren(`${DEMOS[d.rubro][0]} `, el('em', { textContent: DEMOS[d.rubro][1] })); if (!crop && !d.logo) logo.textContent = demoInitials(d.name); };
@@ -922,7 +923,7 @@ function demoSheet(p) {
   const social = p.social || '', net = /instagram/i.test(social) ? 'Instagram' : /facebook/i.test(social) ? 'Facebook' : '', finds = el('div');
   const profile = u => { const n = /instagram/i.test(u) ? 'Instagram' : 'Facebook'; return btn('globe', `Abrir su ${n}`, { href: u }); };
   const name = el('input', { maxLength: 80, value: d.name, oninput: () => { d.name = name.value.trim() || p.name; paint(); } });
-  const rub = el('select', {}, ...RUBROS.filter(r => DEMOS[r.key]).map(r => el('option', { value: r.key, textContent: r.name }))); rub.value = d.rubro; rub.onchange = () => { d.rubro = rub.value; dirty = true; palette(crop ? mineNow() : []); };
+  const rub = el('select', {}, ...RUBROS.filter(r => DEMOS[r.key]).map(r => el('option', { value: r.key, textContent: r.name }))); rub.value = d.rubro; rub.onchange = () => { d.rubro = rub.value; const { l1, l2, srv, staff, ...rest } = d.extra; d.extra = rest; dirty = true; palette(crop ? mineNow() : []); };
   const mineNow = () => colorsOf(crop.view.querySelector('canvas'));
   const f = el('form', { onsubmit: async e => {
     e.preventDefault(); const b = f.querySelector('.main'); b.disabled = true;
@@ -956,10 +957,10 @@ function qr(text, digits) {
 }
 async function demoReady(p, id) {
   close(); const d = data.demos.find(x => x.id === id); if (!d) return; await prepareLink(d).catch(() => {});
-  const link = demoLink(d), code = links.get(linkKey(d))?.qr, wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
+  const link = demoLink(d), code = links.get(linkKey(d))?.qr || (LOCAL && Object.keys(d.extra || {}).length ? [new URL('demo.html#n', document.baseURI).href, demoDigits(d)] : null), wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
   sheet(d.name, demoCardStatic(d), wait && offline ? el('p', { className: 'muted', textContent: 'En tu celular ya funciona. El enlace y el QR se activan cuando tengas conexión.' }) : null,
     el('a', { className: 'main wide', href: links.get(linkKey(d))?.open || link, target: '_blank', rel: 'noopener' }, icon('presentation'), 'Abrir la demo'),
-    el('div', { className: 'row' }, whatsapp(p, msg, 'Enviar por WhatsApp'), btn('share-2', 'Compartir', { onclick: () => navigator.share ? navigator.share({ title: d.name, text: msg }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Enlace copiado')) }), btn('pencil', 'Cambiar', { onclick: () => demoSheet(p) })),
+    el('div', { className: 'row' }, whatsapp(p, msg, 'Enviar por WhatsApp'), btn('share-2', 'Compartir', { onclick: () => navigator.share ? navigator.share({ title: d.name, text: msg }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Enlace copiado')) }), btn('pencil', 'Cambiar textos', { onclick: () => demoEdit(p, id) }), btn('brush', 'Logo y color', { onclick: () => demoSheet(p) })),
     el('div', { className: `qr${code ? ' big' : ''}` }, code ? qr(...code) : qr(demoUrl(d)), el('p', { textContent: 'Que lo escanee con su celular' }), code ? el('small', { className: 'muted', textContent: 'Sube el brillo de tu pantalla para que lo lea rápido.' }) : LOCAL && d.logo ? el('small', { className: 'muted', textContent: 'Este navegador no pudo poner el logo en el QR. Para mandarlo con logo usa Compartir desde Chrome.' }) : null),
     btn('trash-2', 'Borrar demo', { className: 'btn danger wide', onclick: async () => { if (!confirm(`¿Borrar la demo de ${d.name}? Su enlace dejará de funcionar.`)) return; mutate('DELETE', 'demos', id); const c = await store('demos'); c?.delete(`api/demo/${id}`); c?.delete(`api/demo/${id}/logo`); close(); toast('Demo borrada'); } }));
   $('sheet').classList.add('full');
@@ -979,7 +980,7 @@ async function stash(id, blob) { // la imagen espera en el celular hasta que hay
 const sendImage = (id, url) => { edits++; queue({ method: 'PUT', url, id, photo: 1 }); };
 async function savePhoto(id, blob) {
   if (!await stash(id, blob)) return;
-  const p = data.places.find(x => x.id === id) || editOf(id); if (p) p.photo = Date.now();
+  const p = data.places.find(x => x.id === id) || editOf(id) || data.sales.find(x => x.id === id); if (p) p.photo = Date.now();
   sendImage(id, `api/photos/${id}`);
 }
 const picker = (text, onPick) => {
@@ -1246,7 +1247,7 @@ function openPlace(id) {
     p.remind_at && el('div', { className: `back${p.remind_at <= Date.now() ? ' late' : ''}` }, el('span', { textContent: `Volver: ${fmt(p.remind_at)}` }),
       el('button', { className: 'btn', textContent: 'Ya volví', onclick: () => { mutate('PUT', 'places', id, { ...fields(data.places.find(x => x.id === id) || p), remind_at: null }); openPlace(id); } })),
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
-    aboutBox({ ...p, rubro }), followCard({ ...p, rubro }), contactBox({ ...p, rubro }),
+    aboutBox({ ...p, rubro }), followCard({ ...p, rubro }), !p.gone && sellBox({ ...p, rubro }), contactBox({ ...p, rubro }),
     f, el('h3', { textContent: 'Historial' }),
     ...(notes.length ? notes.map(n => el('div', { className: 'note' }, el('small', {}, dot(n.status), `${n.author}, ${fmt(n.at)}`), n.text)) : [el('p', { className: 'muted', textContent: `Lo marcó ${p.created_by}, ${fmt(p.created_at)}. Todavía no hay comentarios.` })]),
     factsBox({ ...p, rubro }), photoBox(p.id, p.name, p.src), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p), iaBox({ ...p, rubro }),
@@ -1296,9 +1297,9 @@ function week(n) {
 }
 // Copia de los datos en un archivo, con fotos y logos. Sirve para pasar lo de la versión de prueba al servidor.
 async function backup() {
-  const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, edits: data.edits, images: {} }, c = await store('fotos'), k = await store('demos');
+  const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, edits: data.edits, sales: data.sales, config: data.config, images: {} }, c = await store('fotos'), k = await store('demos');
   const read = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
-  for (const p of [...data.places, ...data.edits].filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
+  for (const p of [...data.places, ...data.edits, ...data.sales].filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
   for (const d of data.demos.filter(d => d.logo)) { const b = await (await k?.match(`api/demo/${d.id}/logo`) || await fetch(`api/demo/${d.id}/logo`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[d.id] = await read(b); }
   const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' })), download: `visitas-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); toast('Copia guardada en tus descargas');
 }
@@ -1313,6 +1314,8 @@ async function restore(file) {
     for (const t of b.tracks) mutate('PUT', 'tracks', t.id, { at: t.at, points: t.points });
     for (const { id, ...d } of b.demos) { const i = image(id); if (i) { await (await store('demos'))?.put(`api/demo/${id}/logo`, new Response(i)); await stash(id, i); } mutate('PUT', 'demos', id, d); if (i) sendImage(id, `api/logos/${id}`); }
     for (const { id, ...e } of b.edits || []) { mutate('PUT', 'edits', id, e); const i = image(id); if (i) await savePhoto(id, i); }
+    for (const { id, ...e } of b.sales || []) { mutate('PUT', 'sales', id, e); const i = image(id); if (i) await savePhoto(id, i); }
+    const theirs = (b.config || []).find(x => x.id === PRECIOS); if (theirs && !Object.keys(precios().items || {}).length) mutate('PUT', 'config', PRECIOS, VENTA.limpiarPrecios(theirs)); // no pisa los precios que ya tenga el equipo
     toast(`Listo: ${b.places.length} locales cargados`);
   } catch { toast('Ese archivo no es una copia del mapa de visitas.'); }
 }
@@ -1331,6 +1334,265 @@ function team(n) {
       km > 0 && el('p', { className: 'muted', textContent: `Recorrido con GPS: ${meters(km)}` })] : [el('p', { className: 'muted', textContent: 'Todavía no hay visitas en esta semana.' })]));
 }
 
+/* ---------- vender ahí mismo: demo al gusto, cuánto pierde, antes y después, precio, dominio y pago ---------- */
+const { SISTEMAS, MODOS, MEDIOS, TAREAS, TLDS, extrasDe, nombreDe, cotizar, soles, rango, cash, sistemaDe } = VENTA;
+const PRECIOS = 'precios-eleka', precios = () => data.config.find(x => x.id === PRECIOS) || {};
+const saleOf = p => data.sales.find(s => (p.src && s.src === p.src) || (p.id && s.place_id === p.id));
+const placeOf = p => data.places.find(x => (p.created_by && x.id === p.id) || (p.src && x.src === p.src));
+// Lo que ya se conversó con este negocio, o una hoja nueva que solo se guarda cuando se cambia algo.
+const draftOf = p => saleOf(p) || { id: null, ...VENTA.limpiarVenta({ src: p.src, place_id: p.created_by ? p.id : null, name: p.name, rubro: p.rubro, phone: p.phone, system: sistemaDe(p.rubro) }) };
+function saveSale(p, patch) {
+  const old = saleOf(p), id = old?.id || newId(), place = placeOf(p);
+  mutate('PUT', 'sales', id, { ...VENTA.limpiarVenta({ ...draftOf(p), name: p.name, phone: p.phone || old?.phone, place_id: place?.id || old?.place_id || null, ...patch }), at: old?.at || Date.now() });
+  return id;
+}
+const listo = s => TAREAS.filter(t => s.listo.includes(t[0])).length;
+const dayText = t => new Date(t).toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' });
+const totals = s => cotizar(precios(), s.system, s.extras, s.mode);
+const priceText = s => { const { total, once } = totals(s); return total ? `${rango(total)} ${MODOS[s.mode][1]}${once ? `, más ${rango(once)} una sola vez` : ''}` : ''; };
+const pickImage = (text, onPick, props = {}) => {
+  const input = el('input', { type: 'file', accept: 'image/*', className: 'file', onchange: async () => { const f = input.files[0]; input.value = ''; if (f) try { await onPick(await shrink(f)); } catch { toast('No se pudo leer esa imagen. Prueba con otra.'); } } });
+  return el('label', { className: 'btn', ...props }, icon('image-plus'), text, input);
+};
+const number = (value, props = {}) => el('input', { type: 'number', inputMode: 'decimal', min: 0, step: 'any', value: value ?? '', ...props });
+const backTo = (text, go) => el('button', { className: 'btn return', type: 'button', onclick: () => leave() && go() }, icon('chevron-left'), text);
+const sellPage = (p, title, ...kids) => { close(); setFollow(false); sheet(title, backTo(p.name.slice(0, 40), () => sell(p)), ...kids); $('sheet').classList.add('full'); };
+
+// La lista de pasos. El dueño puede estar mirando: aquí no salen notas internas.
+function sell(p) {
+  close(); setFollow(false); const s = draftOf(p), d = demoOf(p), beauty = rubroBy(p.rubro)?.beauty, sold = s.status === 'vendido', price = priceText(s);
+  const row = (ic, title, sub, onclick, done) => el('button', { className: 'item', onclick }, el('i', { className: `rub ${done ? 'green' : 'low'}` }, icon(done ? 'check' : ic)), el('span', {}, el('strong', { textContent: title }), el('small', { textContent: sub })), icon('chevron-right'));
+  const missing = TAREAS.length - listo(s), place = placeOf(p);
+  sheet(p.name,
+    backTo('Volver a su ficha', () => place ? openPlace(place.id) : shopBy(p.src) ? openShop(shopBy(p.src)) : close()),
+    sold && el('div', { className: 'soldbox' }, el('strong', { textContent: 'Vendido' }), el('p', { textContent: [nombreDe(precios(), s.system), s.acordado != null && `${soles(s.acordado)} ${MODOS[s.mode][1]}`, s.entrega && `entrega el ${dayText(s.entrega)}`].filter(Boolean).join(', ') })),
+    sold && place?.status !== 'green' && el('div', { className: 'back' }, el('span', { textContent: 'Falta pintar su casa de verde' }), el('button', { className: 'btn', textContent: 'Marcar su casa', onclick: () => { const shop = shopBy(p.src); if (shop) { setPending(shop); close(); go(shop, 18.6); } } })),
+    sold && row('list-checks', 'Lo que falta para entregar', missing ? `${listo(s)} de ${TAREAS.length} listas` : 'Todo listo', () => checklist(p), !missing),
+    beauty ? row('presentation', d ? 'Su demo, a su gusto' : 'Preparar su demo', d ? 'Cambia textos, servicios y horario con el dueño' : 'Con su nombre, su logo y sus colores', () => d ? demoEdit(p, d.id) : demoSheet(p), !!d) : row('play', 'Mostrar una demo', rubroBy(p.rubro)?.offer || 'Sistemas y páginas web de ELEKA', () => open(rubroBy(p.rubro)?.demo || 'https://service.eleka.me/sistemas/', '_blank', 'noopener')),
+    row('calculator', 'Cuánto pierde hoy', s.pierde && s.ticket ? `Cerca de ${soles(Math.round(perMonth(s)))} al mes` : 'Con los números del dueño', () => losses(p), !!(s.pierde && s.ticket)),
+    row('eye', 'Antes y después', 'Lo que tiene hoy y lo que tendría', () => compare(p), Object.keys(s.hoy).length > 0),
+    row('hand-coins', 'Precio', price || 'Mensual, anual o pago único', () => quote(p), !!saleOf(p) && !!price),
+    row('globe', 'Su dominio', s.dominio || 'Mira si el nombre está libre', () => domains(p), !!s.dominio),
+    el('button', { className: 'main wide', onclick: () => accept(p) }, icon('check'), sold ? 'Cambiar datos del pago' : 'Aceptó: guardar el pago'),
+    saleOf(p) && btn('trash-2', sold ? 'Borrar esta venta' : 'Borrar esta cotización', { className: 'btn danger wide', onclick: () => { if (!confirm(`¿Borrar lo guardado de ${p.name}${sold ? ' y la captura del pago' : ''}?`)) return; const id = saleOf(p).id; mutate('DELETE', 'sales', id); store('fotos').then(c => { c?.delete(`local/${id}`); }); sell(p); toast('Borrado'); } }));
+}
+function sellBox(p) {
+  const s = saleOf(p), sold = s?.status === 'vendido';
+  return el('button', { className: `who sellbox${sold ? ' sold' : ''}`, onclick: () => leave() && sell(p) }, el('i', { className: `rub ${sold ? 'green' : 'low'}` }, icon('hand-coins')), el('span', {}, el('strong', { textContent: sold ? 'Vendido' : 'Vender ahora' }), el('small', { textContent: sold ? `${listo(s)} de ${TAREAS.length} pasos listos para entregar` : s ? priceText(s) || 'Sigue donde se quedaron' : 'Precio, dominio, antes y después, y pago' })), icon('chevron-right'));
+}
+
+/* cuánto pierde */
+const perMonth = s => s.pierde * s.ticket * 52 / 12;
+function losses(p) {
+  const s = draftOf(p), beauty = rubroBy(p.rubro)?.beauty, out = el('div', { className: 'bigsum', 'aria-live': 'polite' });
+  const a = number(s.pierde, { max: 9999 }), b = number(s.ticket, { max: 1e6 });
+  const paint = () => {
+    const x = { pierde: cash(a.value), ticket: cash(b.value) }; out.hidden = !(x.pierde && x.ticket); if (out.hidden) return;
+    const m = perMonth(x), { total } = cotizar(precios(), s.system, s.extras, 'mes'), need = total && Math.ceil(total[1] / x.ticket);
+    out.replaceChildren(el('p', { textContent: 'Hoy deja de ganar cerca de' }), el('strong', { textContent: `${soles(Math.round(m))} al mes` }), el('p', { textContent: `${soles(Math.round(m * 12))} al año` }), need ? el('p', { className: 'need', textContent: `Con ${need} ${need === 1 ? 'cliente recuperado' : 'clientes recuperados'} al mes ya paga el sistema.` }) : '', el('small', { textContent: 'Es un cálculo con los números que dio el dueño, no una promesa.' }));
+  };
+  a.oninput = b.oninput = paint;
+  sellPage(p, 'Cuánto pierde hoy', el('form', { onsubmit: e => { e.preventDefault(); dirty = false; saveSale(p, { pierde: a.value, ticket: b.value }); sell(p); } },
+    field(beauty ? '¿Cuántas citas pierde por semana? Llamadas sin contestar, gente que no llega' : '¿Cuántos clientes o ventas pierde por semana?', a), field('¿Cuánto paga cada cliente, más o menos? (S/)', b), out, el('button', { className: 'main wide', textContent: 'Guardar' })));
+  paint();
+}
+
+/* antes y después */
+function compare(p) {
+  const s = draftOf(p), d = demoOf(p), sys = SISTEMAS.find(x => x.key === s.system), place = placeOf(p), shop = p.src ? shopBy(p.src) : null, key = `local/antes-${p.src || p.id}`;
+  const web = [p.website, p.web, shop?.web].map(u => u && toLink(u)).find(u => u && !/(facebook|instagram|tiktok)\.com/i.test(u)), scan = place?.scan || webNotes[web];
+  const before = el('div', { className: 'shot' }), after = el('div', { className: 'shot' });
+  const paintBefore = async () => {
+    const c = await store('fotos'), b = await (await c?.match(key))?.blob(), pick = pickImage(b ? 'Cambiar captura' : 'Poner captura', async x => { await c?.put(key, new Response(x)); paintBefore(); });
+    before.replaceChildren(b ? el('img', { alt: 'Cómo se ve su negocio hoy', src: URL.createObjectURL(b) }) : el('p', { textContent: web ? 'Haz una captura de su web y ponla aquí' : 'Hoy no tiene página web. Puedes poner una captura de su Facebook' }), pick);
+  };
+  paintBefore();
+  if (d) demoFrame(d).then(f => after.replaceChildren(f)); else after.append(el('p', { textContent: rubroBy(p.rubro)?.beauty ? 'Prepara su demo para verla aquí' : 'Ábrele la demo para que la vea' }));
+  const rows = el('div', { className: 'versus' }), all = [...sys.includes, ...s.extras.map(k => nombreDe(precios(), k)).filter(Boolean)];
+  const paint = () => {
+    const hoy = draftOf(p).hoy;
+    rows.replaceChildren(el('div', { className: 'vh' }, el('span'), el('b', { textContent: 'Hoy' }), el('b', { textContent: 'Con ELEKA' })), ...all.map(t => {
+      const b = el('button', { type: 'button', className: hoy[t] ? 'yes' : 'no', onclick: () => { saveSale(p, { hoy: { ...draftOf(p).hoy, [t]: !hoy[t] } }); paint(); } }, icon(hoy[t] ? 'check' : 'x')); b.setAttribute('aria-pressed', !!hoy[t]); b.setAttribute('aria-label', `${t}: hoy ${hoy[t] ? 'sí' : 'no'} lo tiene`);
+      return el('div', {}, el('span', { textContent: t }), b, el('i', { className: 'yes' }, icon('check')));
+    }));
+  };
+  paint();
+  sellPage(p, 'Antes y después', el('div', { className: 'shots' }, el('figure', {}, el('figcaption', { textContent: 'Hoy' }), before), el('figure', {}, el('figcaption', { textContent: 'Con ELEKA' }), after)),
+    el('div', { className: 'row' }, web && btn('globe', 'Abrir su web', { href: web }), d ? btn('presentation', 'Abrir su demo', { href: links.get(linkKey(d))?.open || demoLink(d) }) : btn('play', 'Abrir demo', { href: rubroBy(p.rubro)?.demo || 'https://service.eleka.me/sistemas/' })),
+    el('p', { className: 'muted', textContent: 'Pregúntale y toca lo que ya tiene hoy.' }), rows,
+    scan?.missing?.length ? el('div', { className: 'web' }, el('h3', { textContent: 'A su web le falta' }), el('ul', {}, ...scan.missing.map(t => el('li', { textContent: t })))) : null,
+    el('button', { className: 'main wide', onclick: () => quote(p) }, 'Ver el precio'));
+}
+// La demo de verdad en chico. Los datos van en la dirección, así se ve aunque todavía no se haya publicado.
+async function demoFrame(d) {
+  let logo; const b = await logoBlob(d).catch(() => null) || (d.logo && !LOCAL && await fetch(`api/demo/${d.id}/logo`).then(r => r.ok ? r.blob() : null, () => null));
+  if (b) try { const img = await createImageBitmap(b), c = el('canvas', { width: 160, height: 160 }); c.getContext('2d').drawImage(img, 0, 0, 160, 160); logo = c.toDataURL('image/webp', .8); } catch {}
+  const src = x => new URL(`demo.html#${demoPack(x, logo)}`, document.baseURI).href, f = el('iframe', { title: `Demo de ${d.name}`, src: src(d), tabIndex: -1 }), box = el('div', { className: 'frame' }, f);
+  new ResizeObserver(() => { const k = Math.min(1, box.clientWidth / 390) || 1; f.style.cssText = `width:${box.clientWidth / k}px;height:${box.clientHeight / k}px;transform:scale(${k})`; }).observe(box);
+  box.show = x => { f.src = src(x); }; return box;
+}
+
+/* precio */
+function quote(p) {
+  const s = structuredClone(draftOf(p)); s.total = s.once = null; const c = precios(), out = el('div');
+  const keep = () => { const { total, once } = totals(s); saveSale(p, { system: s.system, extras: s.extras, mode: s.mode, total, once }); };
+  const paint = () => {
+    const sys = SISTEMAS.find(x => x.key === s.system), t = totals(s);
+    const modes = el('div', { className: 'modes', role: 'group', 'aria-label': 'Forma de pago' }, ...Object.entries(MODOS).map(([k, [name, unit]]) => { const q = cotizar(c, s.system, s.extras, k), b = el('button', { type: 'button', onclick: () => { s.mode = k; keep(); paint(); } }, el('span', { textContent: name }), el('strong', { textContent: q.total ? rango(q.total).replace(/^entre /, '').replace(' y S/ ', ' a ') : 'Por confirmar' }), el('small', { textContent: unit })); b.setAttribute('aria-pressed', s.mode === k); return b; }));
+    const dias = c.dias && (c.dias[0] === c.dias[1] ? `en ${c.dias[0]} días` : `entre ${c.dias[0]} y ${c.dias[1]} días`), first = t.total && c.adelanto ? t.total.map((n, i) => Math.round((n + (t.once?.[i] || 0)) * c.adelanto / 100)) : null;
+    out.replaceChildren(modes,
+      t.once ? el('p', { textContent: `Además, una sola vez: ${rango(t.once)}` }) : '', t.total && t.falta.length ? el('p', { className: 'muted', textContent: `Por confirmar: ${t.falta.join(', ')}` }) : '',
+      el('div', { className: 'web' }, el('h3', { textContent: 'Incluye' }), el('ul', { className: 'inc' }, ...[...sys.includes, ...s.extras.map(k => nombreDe(c, k)), 'Hosting incluido por ELEKA'].filter(Boolean).map(x => el('li', {}, icon('check'), x))), el('p', { textContent: `El dominio lo compra usted aparte y queda a su nombre${s.dominio ? `: ${s.dominio}` : ''}.` }), dias ? el('p', { textContent: `Entrega ${dias}.` }) : '', first ? el('p', { textContent: `Para empezar: ${rango(first)}.` }) : ''),
+      el('div', { className: 'row' }, whatsapp({ ...p, phone: p.phone || s.phone }, quoteText(p, s), 'Enviar por WhatsApp') || '', btn('copy', 'Copiar', { onclick: () => navigator.clipboard.writeText(quoteText(p, s)).then(() => toast('Cotización copiada'), () => toast('No se pudo copiar')) }), btn('globe', 'Ver su dominio', { onclick: () => domains(p) })),
+      el('button', { className: 'main wide', onclick: () => { keep(); accept(p); } }, icon('check'), 'Aceptó: guardar el pago'));
+  };
+  const sel = el('select', { onchange: () => { s.system = sel.value; keep(); paint(); } }, ...SISTEMAS.map(x => el('option', { value: x.key, textContent: /^(web|reservas|medida)$/.test(x.key) ? x.name : `${x.name}, ${rubroBy(x.key).name.toLowerCase()}` }))); sel.value = s.system;
+  const extras = el('div', { className: 'chips', role: 'group', 'aria-label': 'Extras' }, ...extrasDe(c).map(x => { const b = chip(x.name, s.extras.includes(x.key), () => { s.extras = s.extras.includes(x.key) ? s.extras.filter(k => k !== x.key) : [...s.extras, x.key]; b.setAttribute('aria-pressed', s.extras.includes(x.key)); keep(); paint(); }); return b; }));
+  sellPage(p, 'Precio', field('Sistema', sel), el('h3', { textContent: '¿Quiere algo más?' }), extras, out); paint();
+}
+function quoteText(p, s) {
+  const c = precios(), { total, once } = totals(s), sys = SISTEMAS.find(x => x.key === s.system);
+  return [`Hola${p.contact ? ` ${p.contact}` : ''}, soy ${data.user} de ELEKA. Le paso lo que conversamos para ${p.name}.`,
+    `${sys.name}\n${[...sys.includes, ...s.extras.map(k => nombreDe(c, k)).filter(Boolean), 'Hosting incluido'].map(x => `• ${x}`).join('\n')}`,
+    total ? `Precio aproximado, ${MODOS[s.mode][0].toLowerCase()}: ${rango(total)} ${MODOS[s.mode][1]}.${once ? ` Más ${rango(once)} una sola vez.` : ''}` : 'Le confirmo el precio en breve.',
+    `El dominio${s.dominio ? ` (${s.dominio})` : ''} se compra aparte y queda a su nombre.`, demoOf(p) ? `Su demostración: ${demoLink(demoOf(p))}` : ''].filter(Boolean).join('\n\n');
+}
+
+/* dominio */
+const STATE_DOMAIN = { libre: ['Libre', 'hot'], parece: ['Parece libre', 'mid'], ocupado: ['Ocupado', 'none'], duda: ['No se pudo revisar', ''] };
+function domains(p) {
+  const s = draftOf(p), city = cityOf(p)[0], names = VENTA.nombresWeb(p.name, city === 'Otra zona' ? '' : city), input = el('input', { value: names[0] || '', maxLength: 60, autocapitalize: 'none', autocomplete: 'off', spellcheck: false, placeholder: 'nombredelnegocio' }), out = el('div', { 'aria-live': 'polite' }); let turn = 0;
+  const line = d => {
+    const pill = el('span', { className: 'pill', textContent: 'Buscando…' }), tld = TLDS.find(t => d.endsWith(`.${t}`) && d.split('.').length === t.split('.').length + 1), cost = precios().dominios?.[tld], pick = el('div', { className: 'row', hidden: true }), row = el('div', { className: 'dom' }, el('div', {}, el('strong', { textContent: d }), pill), cost != null && el('small', { className: 'muted cost', textContent: `Cerca de ${soles(cost)} al año` }), pick);
+    row.check = async me => {
+      const r = await VENTA.revisarDominio(d).catch(() => 'duda'); if (me !== turn || !row.isConnected) return r;
+      const [text, cls] = STATE_DOMAIN[r]; pill.textContent = text; pill.className = `pill ${cls}`;
+      if (r === 'ocupado') row.querySelector('.cost')?.remove(); else { pick.hidden = false; pick.append(btn('check', 'Elegir', { onclick: () => { saveSale(p, { dominio: d }); toast(`${d} quedó anotado`); domains(p); } }), btn('globe', 'Precio en Namecheap', { href: VENTA.comprarDominio(d) })); }
+      return r;
+    };
+    return row;
+  };
+  const search = async () => {
+    const me = ++turn, q = VENTA.limpiarDominio(input.value); if (q.length < 2) return toast('Escribe un nombre de al menos 2 letras');
+    if (!navigator.onLine) return out.replaceChildren(el('p', { className: 'muted', textContent: 'Sin internet no se puede revisar. Prueba cuando tengas conexión.' }));
+    const whole = q.includes('.') && /^[a-z0-9-]+(\.[a-z]{2,}){1,2}$/.test(q), base = q.split('.')[0].replace(/^-+|-+$/g, ''); if (!base) return toast('Ese nombre no sirve para un dominio');
+    const first = [...new Set([...(whole ? [q] : []), ...TLDS.map(t => `${base}.${t}`)])].map(line), others = names.filter(n => n !== base).slice(0, 4).map(n => line(`${n}.com`));
+    out.replaceChildren(...first, ...(others.length ? [el('h3', { textContent: 'Otras ideas' }), ...others] : []), el('p', { className: 'muted', textContent: '"Parece libre" quiere decir que nadie lo está usando. Confírmalo en Namecheap antes de prometerlo.' }));
+    const got = await Promise.all([...first, ...others].map(r => r.check(me))); if (me === turn && got.every(x => x === 'duda')) toast('No se pudo revisar. Mira tu conexión e inténtalo de nuevo.');
+  };
+  sellPage(p, 'Su dominio', s.dominio ? el('div', { className: 'back' }, el('span', { textContent: `Elegido: ${s.dominio}` }), el('button', { className: 'btn', textContent: 'Quitar', onclick: () => { saveSale(p, { dominio: '' }); domains(p); } })) : null,
+    el('p', { textContent: 'El dominio es la dirección de su web. Lo compra el dueño y queda a su nombre.' }),
+    el('form', { onsubmit: e => { e.preventDefault(); dirty = false; search(); } }, field('Nombre', input), el('button', { className: 'main wide' }, icon('search'), 'Buscar')), out);
+}
+
+/* aceptó: datos del pago y captura */
+function accept(p) {
+  const s = draftOf(p), t = totals(s), c = precios(), fixed = t.total && t.total[0] === t.total[1] ? t.total[0] : null, first = fixed != null && c.adelanto ? Math.round((fixed + (t.once?.[1] || 0)) * c.adelanto / 100) : null;
+  let mode = s.mode, medio = s.medio || 'Yape', shot = null, had = false;
+  const total = number(s.acordado ?? fixed, { required: true }), paid = number(s.pagado ?? first), due = el('input', { type: 'date', value: s.entrega ? toLocal(s.entrega).slice(0, 10) : c.dias ? toLocal(Date.now() + c.dias[1] * 864e5).slice(0, 10) : '' }), view = el('div', { className: 'photo' });
+  const pick = text => pickImage(text, b => { shot = b; dirty = true; show(); });
+  const show = async () => {
+    const b = shot || (s.id && await (await (await store('fotos'))?.match(`local/${s.id}`))?.blob()), src = b ? URL.createObjectURL(b) : s.photo && !LOCAL ? `api/photos/${s.id}?v=${s.photo}` : ''; had = !!src;
+    if (!src) return view.replaceChildren(pick('Poner la captura del pago'));
+    const img = el('img', { alt: `Captura del pago de ${p.name}`, src }); img.onerror = () => img.replaceWith(el('p', { className: 'muted', textContent: 'La captura se verá cuando haya conexión.' })); view.replaceChildren(img, pick('Cambiar captura'));
+  };
+  show();
+  const f = el('form', { onsubmit: async e => {
+    e.preventDefault(); const money = cash(paid.value), agreed = cash(total.value); if (agreed == null) return toast('Revisa el precio acordado');
+    if (money && !had && medio !== 'Efectivo' && !confirm('Todavía no pusiste la captura del pago. ¿Guardar sin captura?')) return;
+    f.querySelector('.main').disabled = true; dirty = false; const was = s.status, when = due.value ? new Date(`${due.value}T12:00`).getTime() : null;
+    const id = saveSale(p, { status: 'vendido', acordado: agreed, pagado: money, medio, mode, total: t.total, once: t.once, entrega: when, listo: s.listo }); if (shot) await savePhoto(id, shot);
+    const place = placeOf(p);
+    if (place && was !== 'vendido') {
+      mutate('PUT', 'places', place.id, { ...fields(place), status: 'green', reason: '', remind_at: null });
+      mutate('PUT', 'notes', newId(), { place_id: place.id, text: `Compró ${nombreDe(c, s.system)}: ${soles(agreed)} ${MODOS[mode][1]}.${money ? ` Pagó ${soles(money)} con ${medio}.` : ''}`, status: 'green', at: Date.now() });
+    }
+    sell(p); toast(was === 'vendido' ? 'Datos guardados' : `¡Venta guardada! ${p.name.slice(0, 40)}`);
+  } }, field('Precio acordado (S/)', total), choice('Forma de pago', Object.entries(MODOS).map(([k, v]) => [k, v[0]]), mode, v => { mode = v; dirty = true; }),
+    field('¿Cuánto pagó ahora? (S/)', paid), choice('Medio', MEDIOS.map(x => [x, x]), medio, v => { medio = v; dirty = true; }), view, el('p', { className: 'muted', textContent: 'Mira en tu Yape, Plin o banco que el pago llegó de verdad. Una captura sola se puede falsificar.' }),
+    field('Fecha de entrega', due), el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar venta' })));
+  sellPage(p, 'Aceptó', f);
+}
+
+/* lo que falta para entregar */
+function checklist(p) {
+  const bar = el('i'), head = el('strong'), ask = el('div');
+  const FROM_CLIENT = ['logo', 'fotos', 'textos', 'dominio', 'accesos'];
+  const paint = () => {
+    const s = draftOf(p), n = listo(s), left = TAREAS.filter(t => FROM_CLIENT.includes(t[0]) && !s.listo.includes(t[0])); bar.style.width = `${n / TAREAS.length * 100}%`; head.textContent = n === TAREAS.length ? 'Todo listo' : `${n} de ${TAREAS.length} listas`;
+    const text = `Hola${p.contact ? ` ${p.contact}` : ''}, soy ${data.user} de ELEKA. Para avanzar con el sistema de ${p.name} me falta:\n${left.map(t => `• ${t[1].replace('comprado por el cliente', 'comprado a su nombre')}`).join('\n')}\n\nMe lo puede mandar por aquí. ¡Gracias!`;
+    ask.replaceChildren(...(left.length ? [el('div', { className: 'row' }, whatsapp({ ...p, phone: p.phone || s.phone }, text, 'Pedírselo por WhatsApp') || '', btn('copy', 'Copiar lo que falta', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Mensaje copiado'), () => toast('No se pudo copiar')) }))] : []));
+  };
+  const s = draftOf(p);
+  sellPage(p, 'Lo que falta', el('div', { className: 'goal' }, head, el('div', { className: 'bar2' }, bar)), s.entrega ? el('p', { className: s.entrega < Date.now() && listo(s) < TAREAS.length ? 'late' : 'muted', textContent: `Entrega: ${dayText(s.entrega)}` }) : null,
+    ...TAREAS.map(([k, name]) => { const i = el('input', { type: 'checkbox', checked: s.listo.includes(k), onchange: () => { const now = draftOf(p).listo.filter(x => x !== k); saveSale(p, { listo: i.checked ? [...now, k] : now }); paint(); } }); return el('label', { className: 'tick task' }, i, name); }), ask);
+  paint();
+}
+
+/* demo al gusto del dueño */
+const HOURS = Array.from({ length: 49 }, (_, i) => i * 30), hourText = m => m === 1440 ? '12:00 de la noche' : `${Math.floor((m + 660) % 720 / 60) + 1}:${String(m % 60).padStart(2, '0')} ${m < 720 ? 'a. m.' : 'p. m.'}`;
+function demoEdit(p, id) {
+  const saved = data.demos.find(x => x.id === id); if (!saved) return sell(p);
+  const base = DEMOS[saved.rubro], d = structuredClone(saved); d.extra = demoExtra(d.extra); let frame = null, timer; const stage = el('div', { className: 'stage' }), form2 = el('div'), said = el('div', { 'aria-live': 'polite' });
+  demoFrame(d).then(f => { frame = f; stage.replaceChildren(f); });
+  const change = () => { dirty = true; clearTimeout(timer); timer = setTimeout(() => frame?.show({ ...d, extra: demoExtra(d.extra) }), 600); };
+  const paint = () => {
+    const x = d.extra, put = (k, v) => { if (v) x[k] = v; else delete x[k]; change(); };
+    const text = (k, label, max, ph = '', tag = 'input') => { const i = el(tag, { maxLength: max, value: x[k] || '', placeholder: ph, oninput: () => put(k, i.value) }); return field(label, i); };
+    const l1 = el('input', { maxLength: 44, value: x.l1 || base[0] }), l2 = el('input', { maxLength: 44, value: x.l1 ? x.l2 || '' : base[1] }); l1.oninput = l2.oninput = () => { x.l1 = l1.value || base[0]; x.l2 = l2.value; change(); };
+    const list = el('div'), rows = (x.srv || base.slice(6)).map(r => [...r]);
+    const store2 = () => { x.srv = rows.filter(r => r[0].trim()); if (!x.srv.length) delete x.srv; change(); };
+    const draw = () => list.replaceChildren(...rows.map((r, i) => { const n = el('input', { maxLength: 40, value: r[0], 'aria-label': `Servicio ${i + 1}`, oninput: () => { r[0] = n.value; store2(); } }), m = number(r[1], { min: 5, max: 480, 'aria-label': `Minutos del servicio ${i + 1}`, oninput: () => { r[1] = m.value; store2(); } }); return el('div', { className: 'srvrow' }, n, m, el('small', { textContent: 'min' }), el('button', { type: 'button', 'aria-label': `Quitar servicio ${i + 1}`, onclick: () => { rows.splice(i, 1); store2(); draw(); } }, icon('x'))); }), rows.length < 10 ? btn('plus', 'Agregar servicio', { onclick: () => { rows.push(['', 30]); draw(); list.querySelectorAll('input')[rows.length * 2 - 2].focus(); } }) : '');
+    draw();
+    const time = (value, from, to) => { const s = el('select', {}, ...HOURS.filter(m => m >= from && m <= to).map(m => el('option', { value: m, textContent: hourText(m) }))); s.value = value; return s; };
+    const a = time(x.open ?? 600, 0, 1380), b = time(x.shut ?? 1200, 60, 1440); a.onchange = b.onchange = () => { if (+b.value - +a.value < 60) return toast('La hora de cierre debe ser después de abrir'); x.open = +a.value; x.shut = +b.value; change(); };
+    const staff = el('input', { maxLength: 110, value: (x.staff || []).join(', '), placeholder: 'Ana, Luis', oninput: () => { const v = staff.value.split(',').map(t => t.trim()).filter(Boolean); if (v.length) x.staff = v; else delete x.staff; change(); } });
+    const home = el('input', { type: 'checkbox', checked: !!x.home, onchange: () => put('home', home.checked) });
+    form2.replaceChildren(el('h3', { textContent: 'Portada' }), field('Frase grande', l1), field('Segunda línea', l2), text('promo', 'Aviso de arriba', 100, 'Martes: corte y barba'), el('h3', { textContent: 'Servicios' }), list,
+      el('h3', { textContent: 'Horario' }), el('div', { className: 'two' }, field('Abre', a), field('Cierra', b)), field('Quiénes atienden, separados por comas', staff), text('about', 'Sobre el negocio', 280, 'Qué hace y qué lo hace especial', 'textarea'), text('dir', 'Dirección', 100), el('label', { className: 'tick' }, home, 'También atiende a domicilio'));
+  };
+  const wish = el('textarea', { maxLength: 800, placeholder: 'Ejemplo: agrega manicure de 40 minutos, abrimos de 9 a 9 y ponlo en verde' });
+  const go1 = el('button', { type: 'button', className: 'main wide', onclick: async () => {
+    if (!wish.value.trim()) return toast('Escribe o dicta qué quiere cambiar'); go1.disabled = true; go1.lastChild.textContent = 'Cambiando…';
+    try { const r = await call('POST', 'api/cambiar', { name: d.name, rubro: d.rubro, color: d.color || '', accent: d.accent || '', extra: demoExtra(d.extra), pedido: wish.value.trim() }); if (!form2.isConnected) return; d.extra = r.extra; if (r.color) { d.color = r.color; d.accent = r.accent; } wish.value = ''; paint(); change(); said.replaceChildren(el('p', {}, el('b', { textContent: 'Cambió: ' }), r.hecho), r.falta ? el('p', {}, el('b', { textContent: 'Falta: ' }), r.falta) : ''); }
+    catch (e) { toast(e.code ? e.message : 'No hay conexión. Puedes cambiarlo a mano abajo.'); }
+    go1.disabled = false; go1.lastChild.textContent = 'Cambiar con IA';
+  } }, icon('sparkles'), 'Cambiar con IA');
+  sellPage(p, 'Su demo, a su gusto', stage, el('form', { onsubmit: async e => {
+    e.preventDefault(); const b = e.target.querySelector('.save .main'); b.disabled = true;
+    try { d.extra = demoExtra(d.extra); dirty = false; const { views, seen_at, author, at, ...body } = d; await saveDemo(body); demoReady(p, id); toast(LOCAL ? 'Guardado. Su enlace nuevo ya tiene los cambios' : 'Publicado. Su enlace ya muestra los cambios'); } catch { b.disabled = false; toast('No se pudo guardar. Inténtalo de nuevo.'); }
+  } }, data.ia ? el('div', { className: 'web' }, el('h3', { textContent: '¿Qué quiere cambiar?' }), wish, dictate(wish), go1, said, el('p', { className: 'muted', textContent: 'Mira cómo quedó arriba. Nada se publica hasta que toques Publicar.' })) : null,
+  form2, el('div', { className: 'row' }, btn('brush', 'Logo y color', { onclick: () => leave() && demoSheet(p) }), btn('history', 'Volver a la original', { onclick: () => { d.extra = {}; paint(); change(); } })), el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: LOCAL ? 'Guardar cambios' : 'Publicar' }))));
+  paint();
+}
+
+/* precios del equipo y lista de ventas */
+function priceEditor() {
+  close(); active('b-mas'); const c = structuredClone(precios()); c.items ||= {}; c.mios ||= []; c.dominios ||= {};
+  const say = k => { const q = VENTA.limpiarPrecios({ items: { [k]: c.items[k] }, mios: c.mios }).items[k]; return q ? Object.entries(q).map(([m, r]) => `${MODOS[m][0]}: ${rango(r)}`).join(', ') : 'Sin precio'; };
+  const row = (x, mine) => {
+    const small = el('small', { textContent: say(x.key) }), put = (m, i, v) => { const r = (c.items[x.key] ||= {}); (r[m] ||= ['', ''])[i] = v; small.textContent = say(x.key); };
+    const box = el('details', { className: 'price' }, el('summary', {}, el('span', {}, x.name, small)), ...Object.entries(MODOS).map(([m, [name]]) => el('div', { className: 'range' }, el('span', { textContent: name }), ...['Desde', 'Hasta'].map((t, i) => { const n = number(c.items[x.key]?.[m]?.[i], { placeholder: t, 'aria-label': `${x.name}, ${name}, ${t.toLowerCase()}`, oninput: () => put(m, i, n.value) }); return n; }))),
+      mine ? btn('trash-2', 'Quitar este extra', { onclick: () => { c.mios = c.mios.filter(y => y.key !== x.key); delete c.items[x.key]; dirty = true; box.remove(); } }) : null); return box;
+  };
+  const mine = el('div', {}, ...c.mios.map(x => row(x, true))), name = el('input', { maxLength: 60, placeholder: 'Nombre del extra' }), adv = number(c.adelanto, { max: 100 }), days = [0, 1].map(i => number(c.dias?.[i], { max: 365, placeholder: ['Desde', 'Hasta'][i], 'aria-label': `Días de entrega, ${['desde', 'hasta'][i]}` })), doms = TLDS.map(t => [t, number(c.dominios[t], { 'aria-label': `Precio al año de .${t}` })]);
+  sheet('Precios', backBtn(), el('p', { className: 'muted', textContent: `En soles. Si pones "desde" y "hasta" se muestra como aproximado; si pones uno solo, es precio fijo. Lo que dejes vacío sale "Por confirmar".${LOCAL ? '' : ' Los ve y los usa todo el equipo.'}` }),
+    el('form', { onsubmit: e => { e.preventDefault(); dirty = false; mutate('PUT', 'config', PRECIOS, VENTA.limpiarPrecios({ ...c, adelanto: adv.value, dias: days.map(x => x.value), dominios: Object.fromEntries(doms.map(([t, i]) => [t, i.value])) })); menu(); toast('Precios guardados'); } },
+      el('h3', { textContent: 'Sistemas' }), ...SISTEMAS.map(x => row(x)), el('h3', { textContent: 'Extras' }), ...extrasDe({}).map(x => row(x)), mine,
+      el('div', { className: 'addx' }, name, btn('plus', 'Agregar', { onclick: () => { const t = name.value.trim(); if (!t) return name.focus(); const x = { key: `y-${newId().slice(0, 8)}`, name: t }; c.mios.push(x); name.value = ''; dirty = true; mine.append(row(x, true)); mine.lastChild.open = true; } })),
+      el('h3', { textContent: 'Para cerrar' }), field('Adelanto para empezar (%)', adv), el('div', { className: 'f' }, 'Días de entrega', el('div', { className: 'two' }, ...days)),
+      el('h3', { textContent: 'Dominios, precio al año' }), el('p', { className: 'muted', textContent: 'Lo paga el cliente. Copia aquí lo que te cobra Namecheap.' }), ...doms.map(([t, i]) => el('div', { className: 'range one' }, el('span', { textContent: `.${t}` }), i)),
+      el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar precios' }))));
+}
+const saleShop = s => data.places.find(x => x.id === s.place_id || (s.src && x.src === s.src)) || shopBy(s.src) || { name: s.name, rubro: s.rubro, src: s.src, id: s.place_id, phone: s.phone, lat: map.getCenter().lat, lng: map.getCenter().lng };
+const openSale = s => { const p = saleShop(s); sell({ ...p, rubro: p.rubro || RUBROS.find(r => r.name === p.category)?.key || s.rubro }); };
+const saleRow = s => { const sold = s.status === 'vendido', late = sold && s.entrega && s.entrega < Date.now() && listo(s) < TAREAS.length; return el('button', { className: 'item', onclick: () => openSale(s) }, el('i', { className: `rub ${sold ? 'green' : 'yellow'}` }, icon(sold ? 'check' : 'hand-coins')), el('span', {}, el('strong', { textContent: s.name }), el('small', { className: late ? 'late' : '', textContent: sold ? [`${listo(s)} de ${TAREAS.length} listas`, s.entrega && `entrega ${new Date(s.entrega).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })}`, s.author].filter(Boolean).join(', ') : [priceText(s) || nombreDe(precios(), s.system), s.author].filter(Boolean).join(', ') })), icon('chevron-right')); };
+const toDeliver = () => data.sales.filter(s => s.status === 'vendido' && listo(s) < TAREAS.length).sort((a, b) => (a.entrega || 9e15) - (b.entrega || 9e15));
+function allSales() {
+  close(); active('b-mas'); const open1 = toDeliver(), done = data.sales.filter(s => s.status === 'vendido' && !open1.includes(s)), talk = data.sales.filter(s => s.status !== 'vendido').sort((a, b) => b.at - a.at), part = (t, l) => l.length ? el('section', {}, el('h3', { textContent: t }), ...l.map(saleRow)) : null;
+  sheet('Cotizaciones y ventas', backBtn(), part('Por entregar', open1), part('En conversación', talk), part('Entregadas', done), data.sales.length ? null : el('p', { className: 'muted', textContent: 'Todavía no hay ninguna. En la ficha de un negocio toca "Vender ahora".' }));
+}
+
 /* ---------- más: todo lo que no es de cada visita ---------- */
 $('b-mas').onclick = () => { if (tab('b-mas')) menu(); };
 const backBtn = () => el('button', { className: 'btn return', onclick: menu }, icon('chevron-left'), 'Volver al menú');
@@ -1341,6 +1603,8 @@ function menu() {
   sheet('Más',
     row('map-pin', 'Cambiar de lugar', `Ahora: ${$('zone-name').textContent}`, () => zones()),
     row('users', 'Resultados del equipo', many(w.total, 'visita esta semana', 'visitas esta semana', 'Sin visitas esta semana'), () => team(0)),
+    row('hand-coins', 'Cotizaciones y ventas', many(data.sales.length, 'negocio', 'negocios', 'Todavía ninguna'), allSales),
+    row('calculator', 'Precios', Object.keys(precios().items || {}).length ? 'Cambiar los precios del equipo' : 'Falta ponerlos', priceEditor),
     row('presentation', 'Demos preparadas', many(data.demos.length, 'demo', 'demos', 'Todavía ninguna'), allDemos),
     row('plus', 'Agregar negocio', 'Uno que no sale en el mapa', () => addShop()),
     row('pencil', 'Negocios corregidos y nuevos', many(data.edits.length, 'cambio del equipo', 'cambios del equipo', 'Todavía ninguno'), allEdits),
