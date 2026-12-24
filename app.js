@@ -1,0 +1,1077 @@
+'use strict';
+{
+const $ = id => document.getElementById(id);
+const LOCAL = !!globalThis.ELEKA_LOCAL; // versión de prueba sin servidor: todo queda en este celular
+const STATUS = { red: ['No interesado', 'x'], yellow: ['Interesado', 'star'], green: ['Compró', 'check'] };
+const REASONS = ['Muy caro', 'Ya tiene sistema', 'No lo necesita', 'No estaba el dueño', 'Volver más adelante'];
+const TYPES = [...RUBROS.map(r => r.name), 'Otro'];
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+// Crea elementos con textContent, nunca HTML: los textos los escriben otras personas.
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props))
+    if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
+  e.append(...kids.filter(k => k != null && k !== false));
+  return e;
+};
+// Acepta "mitienda.com" sin https:// y rechaza todo lo que no sea una página web.
+const toLink = s => {
+  s = s.trim(); if (!s) return '';
+  try { const u = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(s) ? s : `https://${s}`); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : null; } catch { return null; }
+};
+const webLink = u => toLink(u) ? el('a', { href: u, target: '_blank', rel: 'noopener', textContent: u.replace(/^https?:\/\/(www\.)?|\/$/g, '') }) : u;
+const field = (label, input) => el('label', {}, label, input);
+const dot = s => el('i', { className: `dot ${s}` });
+const fmt = t => new Date(t).toLocaleString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const toLocal = t => { const d = new Date(t); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const icon = name => { const s = document.createElement('span'); s.className = 'ic'; s.innerHTML = iconSvg(name, 'currentColor'); return s; }; // solo dibujos propios de icons.js
+const btn = (ic, text, props = {}) => el(props.href ? 'a' : 'button', { className: 'btn', ...(props.href ? { target: '_blank', rel: 'noopener' } : { type: 'button' }), ...props }, icon(ic), text);
+const chip = (text, on, onclick) => { const b = el('button', { type: 'button', className: 'chip', textContent: text, onclick }); b.setAttribute('aria-pressed', !!on); return b; };
+// Grupo de opciones donde solo una queda elegida.
+const choice = (label, options, value, onPick) => {
+  const box = el('div', { className: 'chips', role: 'group', 'aria-label': label });
+  for (const [v, text] of options) box.append(chip(text, v === value, e => { for (const x of box.children) x.setAttribute('aria-pressed', x === e.currentTarget); onPick(v); }));
+  return box;
+};
+let toastTimer;
+const toast = (m, action, go) => {
+  $('toast').replaceChildren(el('span', { textContent: m }), ...(action ? [el('button', { textContent: action, onclick: () => { $('toast').hidden = true; go(); } })] : []));
+  $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, action ? 8000 : 4000);
+};
+
+/* ---------- datos y sincronización ---------- */
+let data = { boxes: [], moves: [], demos: [], ...load('data', { rev: 0, places: [], notes: [], tracks: [] }) };
+let outbox = load('outbox', []);
+let edits = 0, flushing = false, offline = false;
+const store = name => window.caches?.open(name).catch(() => null);
+
+async function call(method, url, body) {
+  const blob = body instanceof Blob;
+  const r = await fetch(url, { method, headers: body && !blob ? { 'Content-Type': 'application/json' } : {}, body: blob ? body : body && JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Error del servidor'), { code: r.status });
+  return j;
+}
+function mutate(method, kind, id, body) {
+  edits++;
+  const i = data[kind].findIndex(x => x.id === id), old = data[kind][i];
+  if (kind === 'places' && body && (!old || old.status !== body.status || (old.reason || '') !== (body.reason || '')))
+    data.moves.push({ place_id: id, status: body.status, reason: body.reason || '', author: data.user, at: Date.now() });
+  if (method === 'DELETE') { if (i >= 0) data[kind].splice(i, 1); if (kind === 'places') data.moves = data.moves.filter(m => m.place_id !== id); }
+  else if (i >= 0) data[kind][i] = { ...old, ...body };
+  else data[kind].unshift({ id, author: data.user, created_by: data.user, ...body });
+  // Un recorrido se envía completo cada vez: basta con conservar el último envío pendiente.
+  if (kind === 'tracks') outbox = outbox.filter((o, n) => (n === 0 && flushing) || o.id !== id);
+  queue({ method, url: `api/${kind}/${id}`, id, body });
+}
+function queue(o) {
+  outbox.push(o);
+  const ok = save('outbox', outbox); save('data', data);
+  if (!ok) toast('El celular no tiene espacio para guardar sin conexión. No cierres la app.');
+  render(); sync();
+}
+async function sync() {
+  if (flushing) return;
+  flushing = true;
+  try {
+    while (outbox.length) {
+      const o = outbox[0];
+      try {
+        const photo = o.photo && await (await (await store('fotos'))?.match(`local/${o.id}`))?.blob();
+        if (!o.photo || photo) await call(o.method, o.url, photo || o.body);
+        if (o.photo && !LOCAL && !outbox.slice(1).some(x => x.photo && x.id === o.id)) (await store('fotos'))?.delete(`local/${o.id}`);
+      } catch (e) {
+        if (!e.code || e.code >= 500 || e.code === 401) throw e;
+        toast(`No se guardó un cambio: ${e.message}`); data.rev = 0;
+      }
+      outbox.shift(); save('outbox', outbox);
+    }
+    const mark = edits, d = await call('GET', `api/data?rev=${data.rev}`);
+    if (!d.same && mark === edits) { data = { demos: [], ...d }; save('data', data); render(); }
+    offline = false; $('login').hidden = true; loadHouses();
+  } catch (e) {
+    if (e.code === 401) $('login').hidden = false; else offline = true;
+  }
+  flushing = false;
+  showSync();
+  if (outbox.length && !offline && $('login').hidden) sync();
+}
+const showSync = () => {
+  const t = offline ? `Sin conexión${outbox.length ? ` · ${outbox.length} por enviar` : ''}` : outbox.length ? 'Guardando…'
+    : loading ? 'Cargando casas…' : map.isStyleLoaded() !== undefined && !map.areTilesLoaded() && $('sheet').hidden ? 'Cargando mapa…' : placing || pending || !$('sheet').hidden ? '' : map.getZoom() < Z_HOUSE && map.getZoom() > 11 ? 'Acércate para ver las casas' : '';
+  $('sync').hidden = !t; $('sync').textContent = t;
+};
+setInterval(sync, 30000);
+addEventListener('online', sync);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { sync(); if (track) keepAwake(); } });
+
+$('f-login').onsubmit = async e => {
+  e.preventDefault(); $('l-err').textContent = '';
+  try { await call('POST', 'api/login', { name: $('l-name').value, code: $('l-code').value }); $('l-code').value = ''; data.rev = 0; map.reloadBase(); await sync(); refreshShops(); if (!view) zones(); }
+  catch (x) { $('l-err').textContent = x.code ? x.message : 'No hay conexión con el servidor'; }
+};
+
+/* ---------- mapa ---------- */
+const view = load('view', null), Z_HOUSE = 16; // desde este zoom se ven las casas; más lejos, solo los íconos
+const map = crearMapa(view);
+const dist = (a, b) => { // metros en línea recta
+  const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(x));
+};
+const at2 = ([lat, lng]) => ({ lat, lng });
+const meters = m => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+const xy = (p, z) => { const n = 2 ** z; return [Math.floor((p.lng + 180) / 360 * n), Math.floor((1 - Math.asinh(Math.tan(p.lat * Math.PI / 180)) / Math.PI) / 2 * n)]; };
+const poly = (shape, properties = {}) => ({ type: 'Feature', properties, geometry: { type: 'Polygon', coordinates: [[...shape, shape[0]].map(([a, b]) => [b, a])] } });
+const spot = (p, properties = {}) => ({ type: 'Feature', properties, geometry: { type: 'Point', coordinates: [p.lng, p.lat] } });
+const path = (pts, properties = {}) => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: pts.map(([a, b]) => [b, a]) } });
+const go = (p, zoom) => map.easeTo({ center: [p.lng, p.lat], zoom, duration: 450 });
+// Centra un punto en la parte del mapa que el panel no tapa.
+const showPoint = (p, minZoom) => map.easeTo({ center: [p.lng, p.lat], zoom: Math.max(map.getZoom(), minZoom), duration: 450, offset: [0, innerWidth < 760 ? -innerHeight * .24 : 0] });
+const cityOf = p => { let best = ['Otra zona', '', 40000]; for (const [city, name, lat, lng] of ZONAS) { const d = dist(p, { lat, lng }); if (d < best[2]) best = [city, name, d]; } return best; };
+
+/* ---------- casas del mapa ---------- */
+const houses = new Map(); // "x/y" → { list, shops }
+let loading = 0, drawTimer;
+const drawHouses = () => { clearTimeout(drawTimer); drawTimer = setTimeout(() => map.put('houses', [...houses.values()].flatMap(h => h.list || []).map(h => poly(h.shape))), 60); };
+
+async function fetchTile(kind, key) {
+  const url = `api/${kind}/${key}`, cache = await store('casas');
+  const old = await cache?.match(url); if (old) return old.json(); // las casas ya vistas funcionan sin internet
+  const r = await fetch(url); if (!r.ok) throw new Error(r.status);
+  if (cache) { await cache.put(url, r.clone()).catch(() => {}); const keys = await cache.keys(); if (keys.length > 400) cache.delete(keys[0]); }
+  return r.json();
+}
+function loadHouses() {
+  const want = new Set();
+  if (map.getZoom() >= Z_HOUSE) {
+    const b = map.getBounds(), a = xy(b.getNorthWest(), 16), z = xy(b.getSouthEast(), 16);
+    for (let x = a[0]; x <= z[0]; x++) for (let y = a[1]; y <= z[1]; y++) want.add(`${x}/${y}`);
+  }
+  let gone = false;
+  for (const [k, h] of houses) if (!want.has(k) && h.list) { houses.delete(k); gone = true; }
+  if (gone && want.size) drawHouses();
+  for (const k of want) if (!houses.has(k)) {
+    houses.set(k, {}); loading++;
+    fetchTile('houses', k).then(({ h, p }) => {
+      const list = h.map(([id, n]) => {
+        const shape = []; let s = 90, w = 180, t = -90, e = -180;
+        for (let i = 0; i < n.length; i += 2) { const a = n[i] / 1e6, b = n[i + 1] / 1e6; shape.push([a, b]); s = Math.min(s, a); t = Math.max(t, a); w = Math.min(w, b); e = Math.max(e, b); }
+        return { id: id.startsWith('g-') ? id : `b-${id}`, shape, s, t, w, e };
+      });
+      houses.set(k, { list, shops: p.map(toShop) }); drawHouses();
+    }, () => houses.delete(k)).finally(() => { loading--; showSync(); });
+  }
+  showSync();
+}
+
+// Geometría en metros alrededor de un punto: suficiente para el tamaño de una casa.
+const flat = (o, shape) => { const k = 111320, c = Math.cos(o[0] * Math.PI / 180); return shape.map(([a, b]) => [(b - o[1]) * k * c, (a - o[0]) * k]); };
+const unflat = (o, pts) => { const k = 111320, c = Math.cos(o[0] * Math.PI / 180); return pts.map(([x, y]) => [+(o[0] + y / k).toFixed(7), +(o[1] + x / k / c).toFixed(7)]); };
+const spin = (pts, a) => pts.map(([x, y]) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)]);
+const range = (pts, i) => [Math.min(...pts.map(p => p[i])), Math.max(...pts.map(p => p[i]))];
+// Ángulo de la casa: el del rectángulo más pequeño que la contiene, con el lado largo en horizontal.
+function angleOf(pts) {
+  let best = [Infinity, 0];
+  pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length], a = Math.atan2(q[1] - p[1], q[0] - p[0]), r = spin(pts, -a);
+    const [x0, x1] = range(r, 0), [y0, y1] = range(r, 1), w = x1 - x0, h = y1 - y0;
+    if (w * h < best[0] - 1e-6) best = [w * h, w >= h ? a : a + Math.PI / 2];
+  });
+  return best[1];
+}
+// Recorta un polígono y conserva el lado donde s·x ≤ s·at
+const cut = (pts, at, s) => pts.flatMap((p, i) => {
+  const q = pts[(i + 1) % pts.length], a = s * (p[0] - at) <= 0, b = s * (q[0] - at) <= 0;
+  const t = (at - p[0]) / (q[0] - p[0]), mid = [at, p[1] + t * (q[1] - p[1])];
+  return [...(a ? [p] : []), ...(a !== b ? [mid] : [])];
+});
+const partCache = new Map();
+function partsOf(box) {
+  if (box.parts <= 1) return [box.shape];
+  const key = JSON.stringify([box.shape, box.parts, !!box.turn]);
+  if (!partCache.has(key)) {
+    const o = box.shape[0], m = flat(o, box.shape), a = angleOf(m) + (box.turn ? Math.PI / 2 : 0), r = spin(m, -a), [x0, x1] = range(r, 0), w = (x1 - x0) / box.parts;
+    partCache.set(key, Array.from({ length: box.parts }, (_, i) => unflat(o, spin(cut(cut(r, x0 + i * w, -1), x0 + (i + 1) * w, 1), a))));
+  }
+  return partCache.get(key);
+}
+const center = shape => { const [a, b] = range(shape, 0), [c, d] = range(shape, 1); return { lat: +((a + b) / 2).toFixed(6), lng: +((c + d) / 2).toFixed(6) }; };
+const inside = ({ lat, lng }, s) => s.reduce((r, [a, b], i) => { const [c, d] = s[(i || s.length) - 1]; return (a > lat) !== (c > lat) && lng < (d - b) * (lat - a) / (c - a) + b ? !r : r; }, false);
+const boxOf = p => p.box && data.boxes.find(b => b.id === p.box);
+const inBox = id => data.places.filter(p => p.box === id);
+const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email]) => ({ src, name, lat, lng, rubro, phone, web, social, address, email });
+const highlight = (shape, color = '#1f5eff') => map.put('chosen', [poly(shape, { c: color, o: .5 })]);
+const street = p => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.lat},${p.lng}`;
+const satellite = p => `https://www.google.com/maps/@?api=1&map_action=map&center=${p.lat},${p.lng}&zoom=20&basemap=satellite`;
+const directions = p => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}`;
+// Enlaces a Google para comprobar a ojo cuántas casas hay. Reciben una función porque el punto puede moverse.
+const looks = at => [['person-standing', 'Street View', street], ['satellite', 'Satélite', satellite]].map(([ic, text, url]) => {
+  const a = btn(ic, text, { href: url(at()) }); a.addEventListener('click', () => { a.href = url(at()); }); return a;
+});
+
+function find(at) {
+  for (const box of data.boxes) { const part = partsOf(box).findIndex(s => inside(at, s)); if (part >= 0) return { box, part }; }
+  for (const { list } of houses.values()) for (const h of list || [])
+    if (at.lat >= h.s && at.lat <= h.t && at.lng >= h.w && at.lng <= h.e && inside(at, h.shape)) return { box: { id: h.id, shape: h.shape, parts: 1, turn: 0, custom: 0 }, part: 0 };
+  return null;
+}
+const plain = plainText;
+// Negocios públicos cerca de un punto; si se escribe un nombre, busca más lejos.
+const suggest = (at, text) => [...houses.values()].flatMap(h => h.shops || []).map(s => [dist(at, s), s])
+  .filter(([d, s]) => text.trim().length > 1 ? d < 400 && plain(s.name).includes(plain(text.trim())) : d < 40).sort((a, b) => a[0] - b[0]).slice(0, 5);
+let dirty = false; // hay texto sin guardar en el panel
+const leave = () => !dirty || confirm('¿Descartar lo que escribiste?');
+const hits = (e, layers) => map.getLayer(layers[0]) ? map.queryRenderedFeatures([[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers }) : [];
+map.on('click', e => {
+  const at = { lat: e.lngLat.lat, lng: e.lngLat.lng };
+  if (placing) return placing(at);
+  if (!leave()) return;
+  if (!pending) {
+    const pin = hits(e, ['pins', 'pins-near'])[0]; if (pin) return openPlace(pin.properties.id);
+    const stop = hits(e, ['stops'])[0], shop = stop || hits(e, ['shops'])[0], s = shop && shopBy(shop.properties.id); if (s) return openShop(s);
+  }
+  if (map.getZoom() < Z_HOUSE) return pending ? undefined : close();
+  const hit = find(at);
+  if (hit && map.getZoom() < 17) return go(at, 18.3); // muy pequeño para acertar con el dedo
+  if (hit) return choose(hit.box, hit.part);
+  close();
+  if (loading) return toast('Todavía se están cargando las casas de esta parte.');
+  sheet('Aquí no hay cuadradito', el('p', { textContent: 'El mapa no tiene una casa dibujada en este punto.' }), el('button', { className: 'main wide', textContent: 'Poner un cuadradito aquí', onclick: () => place(at) }));
+});
+map.on('moveend', () => {
+  const c = map.getCenter(), z = map.getZoom(); save('view', { c: { lat: c.lat, lng: c.lng }, z });
+  loadHouses(); showZone(); if (z > 12) refreshShops();
+});
+map.on('idle', () => showSync());
+const showZone = () => { const [city, name] = cityOf(map.getCenter()); $('zone-name').textContent = map.getZoom() < 9.5 || !name ? 'Elegir zona' : map.getZoom() < 12 ? city : name; };
+
+function choose(box, part) {
+  const here = inBox(box.id).filter(p => p.part === part);
+  if (here.length === 1) return openPlace(here[0].id);
+  if (!here.length) return form({ ...center(partsOf(box)[part]), box: box.id, part }, box);
+  close(); sheet('Negocios en este cuadradito', ...here.map(p => item(p, STATUS[p.status][0])));
+}
+
+// Divide un cuadro cuando el mapa juntó varias casas o cuando hay varios negocios adentro.
+function divide(box) {
+  close(); setFollow(false);
+  const used = Math.max(0, ...inBox(box.id).map(p => p.part + 1)), min = Math.max(1, used);
+  let parts = Math.max(box.parts, 2), turn = box.turn;
+  const n = el('b'), show = () => { n.textContent = parts; map.put('chosen', partsOf({ ...box, parts, turn }).map(s => poly(s, { c: '#1f5eff', o: .16 }))); };
+  showPoint(center(box.shape), 19); show();
+  const step = d => () => { const v = parts + d; if (v > 20) return; if (v < min) return used > 1 ? toast('Las otras partes ya tienen negocios marcados.') : 0; parts = v; show(); };
+  sheet('Dividir cuadro', el('p', { textContent: '¿Cuántas casas o negocios hay aquí? Puedes contarlos en Street View o Satélite.' }),
+    el('div', { className: 'step' }, el('button', { className: 'btn', textContent: '−', 'aria-label': 'Menos', onclick: step(-1) }), n, el('button', { className: 'btn', textContent: '+', 'aria-label': 'Más', onclick: step(1) })),
+    el('div', { className: 'row' }, el('button', { className: 'btn', textContent: 'Cortar en el otro sentido', onclick: () => { turn = turn ? 0 : 1; show(); } }), ...looks(() => center(box.shape))),
+    el('button', { className: 'main wide', textContent: 'Guardar división', onclick: () => {
+      const next = { shape: box.shape, parts, turn, custom: box.custom }, shapes = partsOf(next), moved = inBox(box.id);
+      mutate('PUT', 'boxes', box.id, next);
+      for (const p of moved) mutate('PUT', 'places', p.id, { ...fields(p), ...center(shapes[p.part]) });
+      close(); toast('Listo. Ahora toca la parte que quieres marcar.');
+    } }));
+}
+
+// Pone un cuadradito donde el mapa no tiene ninguno, alineado con la casa más cercana.
+let placing = null;
+function place(at) {
+  close(); setFollow(false);
+  let near = null, best = 80, w = 8, a = 0;
+  for (const { list } of houses.values()) for (const h of list || []) { const d = dist(at, { lat: (h.s + h.t) / 2, lng: (h.w + h.e) / 2 }); if (d < best) { best = d; near = h; } }
+  if (near) a = angleOf(flat(near.shape[0], near.shape));
+  const shape = () => unflat([at.lat, at.lng], spin([[-w / 2, -w * .6], [w / 2, -w * .6], [w / 2, w * .6], [-w / 2, w * .6]], a));
+  const show = () => highlight(shape());
+  const b = (textContent, f) => el('button', { className: 'btn', textContent, onclick: () => { f(); show(); } });
+  showPoint(at, 19); show();
+  sheet('Nuevo cuadradito', el('p', { textContent: 'Toca el mapa para moverlo.' }),
+    el('div', { className: 'row' }, b('Más chico', () => w = Math.max(3, w - 1.5)), b('Más grande', () => w = Math.min(60, w + 1.5)), b('Girar', () => a += Math.PI / 12)),
+    el('div', { className: 'row' }, ...looks(() => at)),
+    el('button', { className: 'main wide', textContent: 'Usar este cuadradito', onclick: () => choose({ id: newId(), shape: shape(), parts: 1, turn: 0, custom: 1 }, 0) }));
+  placing = p => { at = p; show(); };
+}
+
+let filters = load('filters', { red: true, yellow: true, green: true }), showTracks = load('showTracks', true);
+// Si el GPS se detuvo y reapareció lejos, no se une con una línea: esa parte no se recorrió.
+const segments = pts => pts.reduce((out, p, i) => { if (i && dist(at2(pts[i - 1]), at2(p)) <= 150) out.at(-1).push(p); else out.push([p]); return out; }, []);
+const length = pts => segments(pts).reduce((s, g) => s + g.slice(1).reduce((a, p, i) => a + dist(at2(g[i]), at2(p)), 0), 0);
+
+function render() {
+  const known = new Map(data.boxes.map(b => [b.id, b])), byBox = new Map();
+  for (const p of data.places) if (p.box) byBox.set(p.box, [...(byBox.get(p.box) || []), p]);
+  map.put('mark', data.boxes.flatMap(box => partsOf(box).map((shape, i) => {
+    const p = byBox.get(box.id)?.find(x => x.part === i && filters[x.status]);
+    return (p || box.parts > 1 || box.custom) && poly(shape, p ? { c: STATE_COLOR[p.status], l: '#10201a', n: p.name, s: p.status } : { c: '#fffaf0', l: '#8b907c' });
+  })).filter(Boolean));
+  map.put('pins', data.places.filter(p => filters[p.status]).map(p => spot(p, { id: p.id, s: p.status, box: known.has(p.box), o: p.status === 'green' ? 3 : p.status === 'yellow' ? 2 : 1 })));
+  map.put('track', showTracks ? data.tracks.flatMap(t => segments(t.points)).filter(s => s.length > 1).map(s => path(s)) : []);
+  for (const b of $('filters').children) {
+    const n = data.places.filter(p => p.status === b.dataset.s).length;
+    b.setAttribute('aria-pressed', !!filters[b.dataset.s]); b.querySelector('b').textContent = n; b.setAttribute('aria-label', `${STATUS[b.dataset.s][0]}: ${n}`);
+  }
+  const due = data.places.filter(p => p.remind_at && p.remind_at <= Date.now()).length;
+  $('badge').hidden = !due; $('badge').textContent = due;
+  $('b-track').classList.toggle('rec', !!track); $('b-track').setAttribute('aria-label', track ? 'Detener recorrido' : 'Grabar recorrido');
+  drawShops(); drawRoute(); showSync();
+}
+for (const [s, [name, ic]] of Object.entries(STATUS)) $('filters').append(el('button', { 'data-s': s, title: name, className: s }, icon(ic), el('b', { textContent: 0 })));
+$('filters').onclick = e => {
+  const s = e.target.closest('button')?.dataset.s; if (!s) return;
+  filters[s] = !filters[s]; save('filters', filters); render(); toast(`${STATUS[s][0]}: ${filters[s] ? 'se ven en el mapa' : 'ocultos'}`);
+};
+
+/* ---------- GPS ---------- */
+let me = null, meMark, watchId = null, follow = false, waiting = [];
+const gpsError = e => {
+  if (e.code !== 1 && me && Date.now() - me.t < 3e5) return waiting.splice(0).forEach(w => w(me)); // quieto: vale la última posición
+  waiting.splice(0).forEach(w => w(null));
+  if (e.code === 1) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  toast(e.code === 1 ? 'Activa el permiso de ubicación para esta página en tu navegador.' : 'No se encontró señal de GPS. Prueba al aire libre.');
+};
+function startGps() {
+  if (!navigator.geolocation || !isSecureContext) { toast('El GPS necesita que la página abra con https.'); waiting.splice(0).forEach(w => w(null)); return; }
+  if (watchId === null) watchId = navigator.geolocation.watchPosition(onPos, gpsError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+function onPos({ coords: c }) {
+  me = { lat: c.latitude, lng: c.longitude, acc: c.accuracy, t: Date.now() };
+  meMark ||= new maplibregl.Marker({ element: el('div', { className: 'me' }) }).setLngLat(me).addTo(map);
+  meMark.setLngLat(me);
+  map.put('acc', me.acc > 12 ? [poly(unflat([me.lat, me.lng], Array.from({ length: 40 }, (_, i) => [Math.cos(i * Math.PI / 20) * me.acc, Math.sin(i * Math.PI / 20) * me.acc])))] : []);
+  if (follow) go(me, Math.max(map.getZoom(), 17));
+  waiting.splice(0).forEach(w => w(me));
+  if (track && me.acc <= 40) {
+    const p = [+me.lat.toFixed(6), +me.lng.toFixed(6)], last = track.points.at(-1);
+    if (!last || dist(at2(last), me) >= 10) {
+      track.points.push(p); save('track', track);
+      if (track.points.length % 5 === 1) pushTrack();
+    }
+  }
+}
+// Pide la posición en el momento: estando quieto, el seguimiento puede pasar minutos sin avisar.
+const position = () => me && Date.now() - me.t < 15000 ? Promise.resolve(me) : new Promise(r => {
+  waiting.push(r); startGps();
+  if (me) setTimeout(r, 2000, me); // sin novedades del GPS, seguimos donde estábamos
+  if (watchId !== null) navigator.geolocation.getCurrentPosition(onPos, gpsError, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 });
+});
+const setFollow = on => { follow = on; $('gps').classList.toggle('on', on); };
+$('gps').append(icon('locate-fixed'));
+$('gps').onclick = async () => { setFollow(true); const p = await position(); if (p) go(p, Math.max(map.getZoom(), 17)); else setFollow(false); };
+map.on('dragstart', () => setFollow(false));
+
+/* ---------- recorrido ---------- */
+let track = load('track', null), lock;
+const keepAwake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch {} };
+const pushTrack = () => mutate('PUT', 'tracks', track.id, { at: track.at, points: [...track.points] });
+$('b-track').append(icon('spline'));
+$('b-track').onclick = () => {
+  if (track) {
+    const done = track;
+    if (done.points.length > 1) pushTrack();
+    track = null; save('track', null); lock?.release(); lock = null; render();
+    return toast(done.points.length > 1 ? `Recorrido guardado: ${meters(length(done.points))}` : 'Recorrido muy corto, no se guardó');
+  }
+  track = { id: newId(), at: Date.now(), points: [] }; save('track', track);
+  startGps(); setFollow(true); keepAwake(); render();
+  toast('Grabando por dónde pasas. Deja la pantalla encendida y la app abierta.');
+};
+if (track) { startGps(); keepAwake(); }
+
+/* ---------- capas y zonas ---------- */
+$('b-layers').append(icon('layers'));
+$('b-layers').onclick = () => {
+  if (!leave()) return; close();
+  const toggle = (text, sub, on, set) => { const i = el('input', { type: 'checkbox', checked: on, onchange: () => { set(i.checked); render(); } }); return el('label', { className: 'switch' }, el('span', {}, el('strong', { textContent: text }), el('small', { textContent: sub })), i); };
+  sheet('Qué se ve en el mapa',
+    toggle('Negocios por visitar', 'Cada ícono es un rubro', pros.on, v => { pros.on = v; save('pros', pros); if (v) refreshShops(); }),
+    toggle('Por dónde ya pasamos', 'Recorridos grabados con GPS', showTracks, v => { showTracks = v; save('showTracks', v); }),
+    ...Object.entries(STATUS).map(([s, [name]]) => toggle(name, 'Locales marcados', filters[s], v => { filters[s] = v; save('filters', filters); })));
+};
+$('zone').append(icon('chevron-down'));
+$('zone').onclick = () => { if (leave()) zones(); };
+function zones() {
+  close();
+  const fly = (lat, lng, z = 14.5) => { close(); setFollow(false); map.jumpTo({ center: [lng, lat], zoom: z }); };
+  const q = el('input', { type: 'search', placeholder: 'Buscar distrito o ciudad', 'aria-label': 'Buscar distrito o ciudad' }), out = el('div');
+  const list = () => out.replaceChildren(...['Lima', 'Chiclayo', 'Norte', 'Centro', 'Sur', 'Selva'].flatMap(c => {
+    const rows = ZONAS.filter(z => (z[4] || z[0]) === c && plain(z[1]).includes(plain(q.value)));
+    return rows.length ? [el('h3', { textContent: c }), el('div', { className: 'chips' }, ...rows.map(([, name, lat, lng]) => chip(name, false, () => fly(lat, lng))))] : [];
+  }));
+  q.oninput = list; list();
+  sheet('¿Dónde vas a trabajar?', btn('locate-fixed', 'Cerca de mí', { className: 'btn wide', onclick: () => { close(); $('gps').click(); } }), q, out);
+}
+
+/* ---------- prospectos: negocios de nuestros rubros que faltan visitar ---------- */
+const shopsAll = new Map();
+let pros = { on: true, rubro: 'belleza', web: '', sort: 'best', ...load('pros', {}) };
+const shopBy = id => { for (const l of shopsAll.values()) { const s = l.find(x => x.src === id); if (s) return s; } return route?.stops.find(x => x.src === id); };
+const webState = s => s.web ? ['web', 'Con web'] : s.social ? ['soc', 'Solo redes'] : ['none', 'Sin web conocida'];
+const rubroBy = key => RUBROS.find(r => r.key === key);
+// Qué tan buen prospecto es, de 0 a 75. Redes sin web vale más: está activo y le falta justo lo que vendemos.
+const fit = s => ({ soc: 40, none: 28, web: 8 })[webState(s)[0]] + (mobile(s.phone) ? 20 : s.phone ? 8 : 0) + (rubroBy(s.rubro)?.beauty ? 15 : 0);
+const grade = s => { const f = fit(s); return f >= 68 ? ['hot', 'Prioridad alta'] : f >= 45 ? ['mid', 'Prioridad media'] : ['low', 'Prioridad baja']; };
+// Junta los sectores de alrededor (unos 7 km). Lo ya descargado también funciona sin internet.
+async function loadShops() {
+  const c = xy(map.getCenter(), 14), jobs = [];
+  for (let x = c[0] - 1; x <= c[0] + 1; x++) for (let y = c[1] - 1; y <= c[1] + 1; y++) {
+    const k = `${x}/${y}`; if (!shopsAll.has(k)) jobs.push(fetchTile('shops', k).then(r => shopsAll.set(k, r.map(toShop))));
+  }
+  const bad = (await Promise.allSettled(jobs)).filter(r => r.status === 'rejected').length;
+  if (bad && !offline && $('login').hidden) toast('Faltó cargar una parte de los negocios. Revisa tu conexión.');
+  if (shopsAll.size > 40) for (const k of [...shopsAll.keys()].slice(0, shopsAll.size - 30)) shopsAll.delete(k);
+  return jobs.length;
+}
+let shopTimer;
+const refreshShops = () => { clearTimeout(shopTimer); shopTimer = setTimeout(() => pros.on && $('login').hidden && map.getZoom() > 12 && loadShops().then(n => n && drawShops()), 250); };
+const isRubro = (s, r) => r === 'belleza' ? !!rubroBy(s.rubro)?.beauty : !r || s.rubro === r;
+const base = () => { const c = map.getCenter(); return me && dist(me, c) < 15000 ? me : { lat: c.lat, lng: c.lng }; }; // si miras otra ciudad, ordena desde ahí
+const seen = () => new Set(data.places.map(p => p.src).filter(Boolean));
+function prospects() {
+  const done = seen(), from = base();
+  const rows = [...shopsAll.values()].flat().filter(s => isRubro(s, pros.rubro) && (!pros.web || webState(s)[0] === pros.web));
+  const value = ([d, s]) => fit(s) - Math.min(d, 6000) / 100;
+  return { done: rows.filter(s => done.has(s.src)).length, rows: rows.filter(s => !done.has(s.src)).map(s => [dist(from, s), s]).sort(pros.sort === 'near' ? (a, b) => a[0] - b[0] : (a, b) => value(b) - value(a)) };
+}
+let pending = null; // prospecto que espera que se toque su casa
+function drawShops() {
+  if (pending) return map.put('shops', [spot(pending, { id: '', r: pending.rubro || 'tienda', hot: true, n: pending.name, o: 0 })]);
+  map.put('shops', pros.on ? prospects().rows.map(([, s]) => spot(s, { id: s.src, r: s.rubro, hot: grade(s)[0] === 'hot', n: s.name, o: -fit(s) })) : []);
+}
+const shopRow = (s, d, extra) => el('button', { className: 'item', onclick: () => openShop(s) }, el('i', { className: `rub ${grade(s)[0]}` }, icon(rubroBy(s.rubro)?.icon || 'store')),
+  el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: extra || [demoOf(s) && 'Demo lista', webState(s)[1], mobile(s.phone) ? 'con celular' : s.phone ? 'con teléfono' : '', s.address].filter(Boolean).join(' · ') })), el('small', { textContent: meters(d) }));
+const rubroSelect = (value, id) => { const opt = (value, textContent) => el('option', { value, textContent }); const r = el('select', { id, 'aria-label': 'Rubro' }, opt('belleza', 'Belleza y mascotas'), ...RUBROS.map(x => opt(x.key, x.name)), opt('', 'Todos los rubros')); r.value = value; return r; };
+$('b-pros').onclick = async () => {
+  if (!tab('b-pros')) return;
+  pros.on = true; save('pros', pros);
+  const r = rubroSelect(pros.rubro, 'pros-rubro');
+  const w = el('select', { id: 'pros-web', 'aria-label': 'Web' }, ...[['', 'Con o sin web'], ['soc', 'Solo redes'], ['none', 'Sin web conocida'], ['web', 'Con web']].map(([value, textContent]) => el('option', { value, textContent })));
+  w.value = pros.web;
+  const out = el('div', {}, el('p', { className: 'muted', textContent: 'Buscando negocios de esta zona…' }));
+  const list = () => {
+    const { rows, done } = prospects();
+    out.replaceChildren(el('p', { className: 'count' }, el('strong', { textContent: rows.length.toLocaleString('es-PE') }), ` por visitar${done ? `, ${done} ya visitados` : ''}`),
+      ...rows.slice(0, 60).map(([d, s]) => shopRow(s, d)),
+      ...(rows.length > 60 ? [el('p', { className: 'muted', textContent: `Aquí van los 60 primeros. En el mapa están todos.` })] : rows.length ? [] : [el('p', { className: 'muted', textContent: 'No hay negocios así en esta zona. Prueba otro rubro o cambia de distrito.' })]));
+    drawShops();
+  };
+  r.onchange = w.onchange = () => { pros.rubro = r.value; pros.web = w.value; save('pros', pros); list(); };
+  sheet('Prospectos', el('div', { className: 'two' }, r, w), choice('Ordenar', [['best', 'Mejores primero'], ['near', 'Más cerca']], pros.sort, v => { pros.sort = v; save('pros', pros); list(); }), out);
+  await loadShops(); if (out.isConnected) list();
+};
+
+// Mensaje según el kit de venta: problema y demo, sin precios ni promesas de más clientes.
+function pitch(p, missing = [], link = demoOf(p) && demoLink(demoOf(p))) {
+  const r = rubroBy(p.rubro), own = demoOf(p);
+  return [`Hola${p.contact ? ` ${p.contact}` : ''}, soy ${data.user} de ELEKA.`,
+    missing.length ? `Revisé la web de ${p.name} y vi algunos puntos por mejorar:\n${missing.map(x => `• ${x}`).join('\n')}` : '',
+    r?.beauty ? `Tenemos un sistema para negocios como ${p.name}: web propia, reservas en línea a cualquier hora y la agenda de todo el equipo en el celular.` : r ? `Le puede servir ${r.offer}.` : 'Hacemos páginas web y sistemas para negocios.',
+    own ? `Le preparé una demostración con ${own.logo ? 'su logo' : 'el nombre de su negocio'}: ${link}` : `Puede ver una demo aquí: ${r?.demo || 'https://service.eleka.me/sistemas/'}`, own ? '¿Se la puedo explicar en 5 minutos?' : '¿Le puedo mostrar cómo quedaría para su negocio?'].filter(Boolean).join('\n\n');
+}
+// Solo celulares de Perú: 9 dígitos que empiezan en 9, con o sin 51.
+const mobile = t => { const n = (t || '').replace(/\D/g, '').replace(/^51(?=9\d{8}$)/, ''); return /^9\d{8}$/.test(n) ? `51${n}` : ''; };
+const whatsapp = (p, text, label = 'WhatsApp') => mobile(p.phone) && btn('message-circle', label, { href: `https://wa.me/${mobile(p.phone)}?text=${encodeURIComponent(text)}` });
+function offerBox(p) {
+  const r = rubroBy(p.rubro), own = demoOf(p);
+  return el('div', { className: 'offer' }, el('h3', { textContent: 'Qué ofrecer' }), el('p', { textContent: r?.offer || 'Sistemas y páginas web de ELEKA' }),
+    own ? demoCard(p, own) : r?.beauty && el('button', { className: 'main wide', onclick: () => leave() && demoSheet(p) }, icon('presentation'), 'Preparar su demo'),
+    el('div', { className: 'row' }, btn('play', r?.beauty ? 'Demo general' : 'Abrir demo', { href: r?.demo || 'https://service.eleka.me/sistemas/' }), whatsapp(p, pitch(p))));
+}
+const callBtn = p => p.phone && btn('phone', 'Llamar', { href: `tel:${p.phone.replace(/[^\d+]/g, '')}`, target: '_self' });
+function openShop(s) {
+  close(); setFollow(false); showPoint(s, 17);
+  const [k, label] = webState(s), link = s.web || s.social, [g, gl] = grade(s), r = route?.stops.some(x => x.src === s.src);
+  sheet(s.name, el('p', { className: 'pills' }, el('span', { className: `pill ${g}`, textContent: gl }), el('span', { className: `pill ${k}`, textContent: label }), el('span', { className: 'pill', textContent: rubroBy(s.rubro)?.name || 'Otro' })),
+    el('p', { className: 'muted', textContent: [s.address, s.phone, s.email].filter(Boolean).join(' · ') || 'Sin más datos públicos' }),
+    link && el('p', {}, webLink(link)),
+    el('button', { className: 'main wide', onclick: () => { setPending(s); close(); go(s, 18.6); } }, icon('map-pin'), 'Marcar su casa'),
+    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), callBtn(s), ...looks(() => s),
+      route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } })),
+    offerBox(s), !LOCAL && s.web && webCheck(s),
+    el('p', { className: 'muted', textContent: 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
+}
+const setPending = s => { pending = s; $('pending').hidden = !s; $('pending').replaceChildren(...(s ? [el('span', { textContent: `Toca la casa de ${s.name.slice(0, 40)}` }), icon('x')] : [])); drawShops(); showSync(); };
+$('pending').setAttribute('title', 'Cancelar'); $('pending').onclick = () => setPending(null);
+
+/* ---------- hoy: ruta y pendientes ---------- */
+let route = load('route', null);
+const setRoute = r => { route = r; save('route', r); drawRoute(); };
+const stopState = () => { const done = seen(); return route.stops.map(s => ({ s, done: done.has(s.src), skip: route.skip.includes(s.src) })); };
+const nextStop = () => route && stopState().find(x => !x.done && !x.skip)?.s;
+function drawRoute() {
+  if (!route) { map.put('route', []); return map.put('stops', []); }
+  const st = stopState(), n = nextStop();
+  map.put('route', [path([[route.from.lat, route.from.lng], ...route.stops.map(s => [s.lat, s.lng])])]);
+  map.put('stops', st.map((x, i) => spot(x.s, { id: x.s.src, t: x.done ? '✓' : String(i + 1), next: x.s === n, done: x.done || x.skip })));
+}
+const walk = (from, stops) => stops.reduce(([sum, p], s) => [sum + dist(p, s), s], [0, from])[0];
+// Elige buenos prospectos que queden juntos y los ordena para dar menos vueltas.
+function plan(from, n, moto, rubro) {
+  const reach = moto ? 7000 : 1500, per = moto ? 45 : 9, done = seen();
+  const pool = [...shopsAll.values()].flat().filter(s => isRubro(s, rubro) && !done.has(s.src)).map(s => ({ s, d: dist(from, s), f: fit(s) })).filter(x => x.d < reach);
+  let stops = [], at = from;
+  while (stops.length < n && pool.length) {
+    let bi = 0, bv = -Infinity;
+    pool.forEach((x, i) => { const v = x.f - dist(at, x.s) / per - x.d / per / 4; if (v > bv) { bv = v; bi = i; } });
+    at = pool[bi].s; stops.push(at); pool.splice(bi, 1);
+  }
+  // Si dar vuelta un tramo acorta el camino, se da vuelta.
+  for (let better = true, k = 0; better && k < 40; k++) {
+    better = false;
+    for (let i = 0; i < stops.length - 1; i++) for (let j = i + 1; j < stops.length; j++) {
+      const t = [...stops.slice(0, i), ...stops.slice(i, j + 1).reverse(), ...stops.slice(j + 1)];
+      if (walk(from, t) < walk(from, stops) - 1) { stops = t; better = true; }
+    }
+  }
+  return stops;
+}
+const fitRoute = () => { setFollow(false); const b = new maplibregl.LngLatBounds(); for (const p of [route.from, ...route.stops]) b.extend([p.lng, p.lat]); map.fitBounds(b, { padding: { top: 110, left: 40, right: 70, bottom: innerWidth < 760 ? innerHeight * .5 : 60 }, maxZoom: 16.5, duration: 600 }); };
+function planner() {
+  const o = { n: 10, moto: false, rubro: 'belleza', ...load('plan', {}) }, sel = rubroSelect(o.rubro, 'plan-rubro'), where = me && dist(me, map.getCenter()) < 15000 ? 'Sale desde donde estás.' : `Sale desde el centro del mapa: ${$('zone-name').textContent}.`;
+  const b = el('button', { className: 'main wide', onclick: async () => {
+    b.disabled = true; b.lastChild.textContent = 'Buscando los mejores…'; o.rubro = sel.value; save('plan', o);
+    await loadShops(); const from = base(), stops = plan(from, o.n, o.moto, o.rubro);
+    b.disabled = false; b.lastChild.textContent = 'Armar mi ruta';
+    if (!stops.length) return toast('No hay negocios de ese rubro cerca. Cambia de rubro o de zona.');
+    setRoute({ from: { lat: from.lat, lng: from.lng }, stops, skip: [], moto: o.moto, at: Date.now() });
+    if (b.isConnected) { today(); fitRoute(); }
+  } }, icon('route'), 'Armar mi ruta');
+  return el('section', {}, el('h3', { textContent: 'Arma tu ruta' }), el('p', { className: 'muted', textContent: `Elige los mejores prospectos que quedan juntos. ${where}` }),
+    el('div', { className: 'f' }, el('span', { textContent: '¿Cómo vas?' }), choice('Cómo vas', [[false, 'A pie'], [true, 'En moto']], o.moto, v => { o.moto = v; })),
+    el('div', { className: 'f' }, el('span', { textContent: 'Visitas' }), choice('Visitas', [[6, '6'], [10, '10'], [15, '15'], [20, '20']], o.n, v => { o.n = v; })), sel, b);
+}
+function routeBox() {
+  const st = stopState(), n = nextStop(), done = st.filter(x => x.done).length, from = me || route.from;
+  return el('section', {}, el('div', { className: 'head' }, el('h3', { textContent: `Tu ruta: ${done} de ${st.length} visitas` }), el('small', { className: 'muted', textContent: `${meters(walk(route.from, route.stops))} en línea recta` })),
+    el('div', { className: 'steps', 'aria-hidden': 'true' }, ...st.map(x => el('i', { className: x.done ? 'done' : x.skip ? 'skip' : x.s === n ? 'now' : '' }))),
+    n ? el('div', { className: 'next' }, el('button', { className: 'who', onclick: () => openShop(n) }, el('i', { className: `rub ${grade(n)[0]}` }, icon(rubroBy(n.rubro)?.icon || 'store')), el('span', {}, el('strong', { textContent: n.name }), el('small', { textContent: [n.address, `a ${meters(dist(from, n))}`].filter(Boolean).join(' · ') }))),
+      el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(n) }), btn('skip-forward', 'Saltar', { onclick: () => { route.skip.push(n.src); setRoute(route); today(); } })),
+      demoOf(n) ? demoCard(n, demoOf(n)) : rubroBy(n.rubro)?.beauty && btn('presentation', 'Preparar su demo antes de llegar', { className: 'btn wide', onclick: () => demoSheet(n) }),
+      el('button', { className: 'main wide', onclick: () => { setPending(n); close(); go(n, 18.6); } }, icon('map-pin'), 'Ya llegué, marcar su casa')) : el('p', { textContent: 'Terminaste tu ruta. ¡Buen trabajo!' }),
+    el('details', {}, el('summary', { textContent: 'Ver todas las paradas' }), ...st.map(({ s, done, skip }, i) => shopRow(s, dist(from, s), `${i + 1}. ${done ? 'Visitado' : skip ? 'Saltado' : 'Pendiente'}${demoOf(s) ? ' · Demo lista' : ''}${s.address ? ` · ${s.address}` : ''}`))),
+    btn('x', n ? 'Terminar ruta' : 'Armar otra ruta', { className: 'btn wide', onclick: () => { if (n && !confirm('¿Terminar esta ruta? Las visitas guardadas no se borran.')) return; setRoute(null); today(); } }));
+}
+function today() {
+  close(); active('b-hoy');
+  const rows = data.places.filter(p => p.remind_at).sort((a, b) => a.remind_at - b.remind_at), end = new Date().setHours(23, 59, 59, 999);
+  const due = rows.filter(p => p.remind_at <= end), later = rows.filter(p => p.remind_at > end), on = 'Notification' in window && Notification.permission === 'granted';
+  const list = l => l.map(p => item(p, fmt(p.remind_at), p.remind_at <= Date.now()));
+  sheet('Hoy', due.length ? el('section', {}, el('h3', { textContent: 'Toca volver' }), ...list(due)) : null, route ? routeBox() : planner(),
+    later.length ? el('section', {}, el('h3', { textContent: 'Próximas vueltas' }), ...list(later)) : null,
+    !LOCAL && !on && btn('bell', 'Avisarme cuando toque volver', { className: 'btn wide', onclick: enablePush }));
+}
+$('b-hoy').onclick = () => { if (tab('b-hoy')) { today(); if (route) fitRoute(); } };
+
+/* ---------- panel ---------- */
+const active = id => { for (const b of document.querySelectorAll('nav button')) b.toggleAttribute('aria-current', b.id === id); };
+// Tocar de nuevo la pestaña abierta la cierra. Devuelve si hay que abrirla.
+function tab(id) { const same = $(id).hasAttribute('aria-current') && !$('sheet').hidden; if (!leave()) return false; close(); if (!same) active(id); return !same; }
+function sheet(title, ...kids) {
+  if ($('toast').querySelector('button')) $('toast').hidden = true; // al abrir otra pantalla, el aviso con botón ya cumplió
+  $('s-title').textContent = title; $('s-body').replaceChildren(...kids.filter(Boolean)); $('sheet').hidden = false; $('sheet').classList.remove('full'); $('sheet').style.transform = ''; $('s-body').scrollTop = 0; showSync();
+}
+const close = () => { $('sheet').hidden = true; $('sheet').style.transform = ''; $('s-body').replaceChildren(); map.put('chosen', []); placing = null; dirty = false; active(); showSync(); };
+$('s-body').addEventListener('input', e => { if (e.target.type !== 'search' && e.target.closest('form')) dirty = true; });
+$('s-close').append(icon('x')); $('s-close').onclick = () => leave() && close();
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sheet').hidden && leave()) close(); });
+// El panel se arrastra desde arriba: mientras hay dedo lo sigue 1 a 1; al soltar decide por distancia o por impulso.
+{
+  const top = document.querySelector('.top'), box = $('sheet'); let y0 = null, dy = 0, base = 0, last = [0, 0], speed = 0;
+  const shift = () => new DOMMatrix(getComputedStyle(box).transform).m42;
+  const move = y => { box.style.transform = `translateY(${y}px)`; };
+  // Cambia de tamaño sin saltos: parte de donde está y se desliza hasta su nuevo lugar.
+  const resize = full => {
+    const from = box.getBoundingClientRect().top; box.classList.add('drag'); box.style.transform = ''; box.classList.toggle('full', full);
+    move(from - box.getBoundingClientRect().top); box.offsetWidth; box.classList.remove('drag'); box.style.transform = '';
+  };
+  top.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || innerWidth >= 760) return;
+    base = shift(); y0 = e.clientY; dy = speed = 0; last = [e.clientY, e.timeStamp]; box.classList.add('drag'); move(base); top.setPointerCapture(e.pointerId);
+  });
+  top.addEventListener('pointermove', e => {
+    if (y0 === null) return; dy = e.clientY - y0;
+    if (e.timeStamp > last[1]) speed = (e.clientY - last[0]) / (e.timeStamp - last[1]);
+    last = [e.clientY, e.timeStamp]; const y = base + dy, full = box.classList.contains('full'); move(y < 0 ? y * (full ? .15 : .6) : y);
+  });
+  const end = e => {
+    if (y0 === null) return; y0 = null; box.classList.remove('drag');
+    const full = box.classList.contains('full'), tap = Math.abs(dy) < 4 && e.type === 'pointerup', flick = Math.abs(speed) > .35 && e.timeStamp - last[1] < 80 ? Math.sign(speed) : 0, h = box.offsetHeight;
+    if (tap) return resize(!full);
+    if (dy < 0 && (flick < 0 || dy < -50)) return full ? move(0) : resize(true);
+    if (dy > 0 && (flick > 0 || dy > h * .35)) {
+      if (full && dy < h * .6) return resize(false);
+      if (leave()) { move(h + 40); return setTimeout(() => y0 === null && box.style.transform.includes(String(h + 40)) && close(), 240); }
+    }
+    box.style.transform = '';
+  };
+  top.addEventListener('pointerup', end); top.addEventListener('pointercancel', end);
+}
+
+// Color de la visita y, si dijo que no, el motivo.
+const colors = (value, reason, onPick) => {
+  const box = el('div', { className: 'colors', role: 'group', 'aria-label': 'Resultado' }), why = el('div', { className: 'why' });
+  let s = value, r = reason || '';
+  const paint = () => {
+    for (const b of box.children) b.setAttribute('aria-pressed', b.dataset.s === s);
+    why.replaceChildren(...(s === 'red' ? [el('p', { textContent: '¿Por qué no?' }), choice('Motivo', REASONS.map(x => [x, x]), r, v => { r = v; onPick(s, r); })] : []));
+  };
+  for (const [k, [name, ic]] of Object.entries(STATUS)) box.append(el('button', { type: 'button', 'data-s': k, className: k, onclick: () => { s = k; if (k !== 'red') r = ''; paint(); onPick(s, r); } }, icon(ic), name));
+  paint(); return el('div', {}, box, why);
+};
+
+/* ---------- demo con el logo del negocio ---------- */
+const demoOf = p => data.demos.find(d => (p.src && d.src === p.src) || (p.id && d.place_id === p.id));
+const demoUrl = d => new URL(LOCAL ? `demo.html#${demoPack(d)}` : `d/${d.id}`, document.baseURI).href;
+const logoBlob = async d => d.logo ? (await (await store('demos'))?.match(`api/demo/${d.id}/logo`))?.blob() : null;
+// Sin servidor el logo viaja dentro del enlace, muy pequeño para que el enlace no sea eterno.
+const links = new Map(), linkKey = d => [d.id, d.logo, d.name, d.color, d.accent, d.rubro].join(), demoLink = d => links.get(linkKey(d))?.send || demoUrl(d);
+async function prepareLink(d) {
+  if (!LOCAL || !d.logo || links.has(linkKey(d))) return;
+  const b = await logoBlob(d); if (!b) return; const img = await createImageBitmap(b);
+  const at = (size, q) => { const c = el('canvas', { width: size, height: size }); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, size, size); return new URL(`demo.html#${demoPack(d, c.toDataURL('image/webp', q))}`, document.baseURI).href; };
+  const small = [[96, .5], [80, .45], [72, .35], [64, .3], [56, .2], [48, .15]].map(([s, q]) => () => at(s, q)); let send; for (const f of small) { send = f(); if (send.length < 2000) break; }
+  links.set(linkKey(d), { send, open: at(200, .85) }); // en este celular se abre con el logo nítido
+}
+const logoView = d => {
+  const box = el('span', { className: 'logo' }, demoInitials(d.name));
+  if (d.logo) logoBlob(d).then(b => { const i = el('img', { alt: '', src: b ? URL.createObjectURL(b) : `api/demo/${d.id}/logo?v=${d.logo}` }); i.onload = () => box.replaceChildren(i); });
+  return box;
+};
+const paintDemo = (box, d) => { for (const [k, v] of Object.entries(demoTema(d))) if (typeof v === 'string') box.style.setProperty(`--d-${k}`, v); };
+// Resumen de una demo ya preparada, en la ficha y en la ruta.
+function demoCard(p, d) {
+  const b = el('button', { className: 'who demo-card', onclick: () => leave() && demoReady(p, d.id) }, logoView(d), el('span', {}, el('strong', { textContent: 'Su demo está lista' }), el('small', { textContent: d.views ? `La abrieron ${d.views} ${d.views === 1 ? 'vez' : 'veces'}, la última ${fmt(d.seen_at)}` : 'Ábrela cuando entres al local' })), icon('chevron-right'));
+  paintDemo(b, d); return b;
+}
+// Recorte redondo del logo: se arrastra con un dedo y se agranda con dos o con la barra.
+function cropper(img, onChange) {
+  const N = 288, c = el('canvas', { width: N, height: N, className: 'crop' }), g = c.getContext('2d', { willReadFrequently: true }), w = img.width, h = img.height;
+  const probe = el('canvas', { width: 40, height: 40 }).getContext('2d'); probe.drawImage(img, 0, 0, 40, 40);
+  let clear = 0, sum = 0, n = 0; const px = probe.getImageData(0, 0, 40, 40).data;
+  for (let i = 0; i < px.length; i += 4) if (px[i + 3] < 60) clear++; else { sum += px[i] * .3 + px[i + 1] * .59 + px[i + 2] * .11; n++; }
+  const paper = clear > 60 && n && sum / n > 190 ? '#1c1c1c' : '#ffffff'; // un logo blanco sin fondo necesita fondo oscuro
+  const whole = N / Math.max(w, h), cover = N / Math.min(w, h), wide = w / h > 1.25 || clear > 60, min = whole * .7, max = cover * 6;
+  let k = wide ? whole * .86 : cover, x = (N - w * k) / 2, y = h / w > 1.4 ? 0 : (N - h * k) / 2;
+  const range = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': 'Tamaño del logo', className: 'zoom' }); range.value = Math.log(k / min) / Math.log(max / min) * 100;
+  let timer; const draw = () => { g.fillStyle = paper; g.fillRect(0, 0, N, N); g.imageSmoothingQuality = 'high'; g.drawImage(img, x, y, w * k, h * k); clearTimeout(timer); timer = setTimeout(() => onChange(c), 120); };
+  const zoomTo = (v, cx = N / 2, cy = N / 2) => { v = Math.min(max, Math.max(min, v)); x = cx - (cx - x) * v / k; y = cy - (cy - y) * v / k; k = v; draw(); };
+  range.oninput = () => zoomTo(min * (max / min) ** (range.value / 100));
+  const fingers = new Map(), at = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * N / r.width, (e.clientY - r.top) * N / r.height]; };
+  c.onpointerdown = e => { c.setPointerCapture(e.pointerId); fingers.set(e.pointerId, at(e)); };
+  c.onpointermove = e => {
+    if (!fingers.has(e.pointerId)) return; const old = [...fingers.values()], now = at(e), was = fingers.get(e.pointerId); fingers.set(e.pointerId, now);
+    if (old.length === 1) { x += now[0] - was[0]; y += now[1] - was[1]; return draw(); }
+    const [a, b] = [...fingers.values()], gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) || 1; zoomTo(k * gap(a, b) / gap(old[0], old[1]), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); range.value = Math.log(k / min) / Math.log(max / min) * 100;
+  };
+  c.onpointerup = c.onpointercancel = e => fingers.delete(e.pointerId);
+  draw();
+  return { view: el('div', { className: 'cropper' }, c, el('label', {}, 'Tamaño', range)), blob: () => new Promise((ok, no) => { const o = el('canvas', { width: 256, height: 256 }); o.getContext('2d').drawImage(c, 0, 0, 256, 256); o.toBlob(b => b ? ok(b) : no(new Error('logo')), 'image/webp', .86); }) };
+}
+// Colores que más se repiten en el logo; los vivos valen más que los grises.
+function colorsOf(canvas) {
+  const o = el('canvas', { width: 48, height: 48 }), g = o.getContext('2d', { willReadFrequently: true }); g.drawImage(canvas, 0, 0, 48, 48);
+  const px = g.getImageData(0, 0, 48, 48).data, bins = new Map();
+  for (let i = 0; i < px.length; i += 4) {
+    const n = i / 4; if (Math.hypot(n % 48 - 23.5, (n / 48 | 0) - 23.5) > 23) continue;
+    const c = [px[i], px[i + 1], px[i + 2]], hi = Math.max(...c), lo = Math.min(...c), key = c.map(v => v >> 5).join(); if (lo > 232) continue;
+    const b = bins.get(key) || { n: 0, w: 0, c: [0, 0, 0] }; b.n++; b.w += .35 + 2.2 * (hi - lo) / 255; b.c = b.c.map((v, j) => v + c[j]); bins.set(key, b);
+  }
+  const out = [];
+  for (const b of [...bins.values()].filter(b => b.n > 18).sort((p, q) => q.w - p.w)) { const c = b.c.map(v => Math.round(v / b.n)); if (out.every(o => Math.hypot(...o.map((v, j) => v - c[j])) > 70)) out.push(c); if (out.length === 4) break; }
+  return out.map(c => `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`);
+}
+let shared = null; // imagen que llegó con "Compartir" desde otra app
+function demoSheet(p) {
+  close(); setFollow(false); save('draft', p); $('toast').hidden = true;
+  const old = demoOf(p), d = { id: old?.id || newId().slice(0, 12), src: p.src || null, place_id: p.id || old?.place_id || null, name: old?.name || p.name, rubro: old?.rubro || (DEMOS[p.rubro] ? p.rubro : 'salon'), color: old?.color || '', accent: old?.accent || '', logo: old?.logo || null };
+  let crop = null, picked = !!old?.color;
+  const logo = logoView(d), title = el('strong'), small = el('small'), say = el('p'), prev = el('div', { className: 'dprev', 'aria-hidden': 'true' }, el('div', { className: 'dhead' }, logo, el('span', {}, title, small)), say, el('b', { textContent: 'Reservar mi cita' }));
+  const paint = () => { paintDemo(prev, d); prev.classList.toggle('dark', demoTema(d).dark); title.textContent = d.name; small.textContent = rubroBy(d.rubro).name; say.replaceChildren(`${DEMOS[d.rubro][0]} `, el('em', { textContent: DEMOS[d.rubro][1] })); if (!crop && !d.logo) logo.textContent = demoInitials(d.name); };
+  const swatches = el('div', { className: 'sw', role: 'group', 'aria-label': 'Color' });
+  const palette = (mine = []) => {
+    const own = mine.map(c => [c, mine.find(x => x !== c) || '']), all = [...own, ['', ''], ...[['#1c1c1c', '#d8b26a'], ['#8f1d1d', '#e9c9a8'], ['#1f3f7a', '#7fb2ff'], ['#7a2e6b', '#e29ac0']]].slice(0, 7);
+    if (mine.length && !picked) [d.color, d.accent] = own[0];
+    swatches.replaceChildren(...all.map(([c, a]) => { const t = demoTema({ ...d, color: c, accent: a }), b = el('button', { type: 'button', 'aria-label': c ? `Color ${c}` : 'Color de ELEKA para este rubro', style: `background:linear-gradient(135deg,${t.dark ? t.bg : t.btn} 60%,${t.accent} 60%)`, onclick: () => { picked = true; d.color = c; d.accent = a; palette(mine); } }); b.setAttribute('aria-pressed', d.color === c && d.accent === a); return b; }));
+    paint();
+  };
+  const spotFor = el('div');
+  const use = async src => {
+    try {
+      const img = src instanceof Blob ? await createImageBitmap(src).catch(() => readImage(URL.createObjectURL(src))) : await readImage(src);
+      crop = cropper(img, c => { const i = el('img', { alt: '', src: c.toDataURL('image/webp', .8) }); logo.replaceChildren(i); palette(colorsOf(c)); });
+      dirty = true; spotFor.replaceChildren(crop.view, btn('trash-2', 'Quitar logo', { onclick: () => { crop = null; d.logo = null; dirty = true; spotFor.replaceChildren(); palette(); } }));
+      spotFor.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch { toast('No se pudo leer esa imagen. Prueba con una captura de pantalla.'); }
+  };
+  const file = el('input', { type: 'file', accept: 'image/*', className: 'file', onchange: () => { const f = file.files[0]; file.value = ''; if (f) use(f); } });
+  const paste = navigator.clipboard?.read && btn('clipboard-paste', 'Pegar', { onclick: async () => {
+    try { for (const it of await navigator.clipboard.read()) { const t = it.types.find(t => t.startsWith('image/')); if (t) return use(await it.getType(t)); } toast('No hay una imagen copiada.'); } catch { toast('Tu navegador no dejó pegar. Usa "Elegir imagen".'); }
+  } });
+  const social = p.social || '', net = /instagram/i.test(social) ? 'Instagram' : /facebook/i.test(social) ? 'Facebook' : '', finds = el('div');
+  const profile = u => { const n = /instagram/i.test(u) ? 'Instagram' : 'Facebook'; return btn('globe', `Abrir su ${n}`, { href: u }); };
+  const name = el('input', { maxLength: 80, value: d.name, oninput: () => { d.name = name.value.trim() || p.name; paint(); } });
+  const rub = el('select', {}, ...RUBROS.filter(r => DEMOS[r.key]).map(r => el('option', { value: r.key, textContent: r.name }))); rub.value = d.rubro; rub.onchange = () => { d.rubro = rub.value; dirty = true; palette(crop ? mineNow() : []); };
+  const mineNow = () => colorsOf(crop.view.querySelector('canvas'));
+  const f = el('form', { onsubmit: async e => {
+    e.preventDefault(); const b = f.querySelector('.main'); b.disabled = true;
+    try {
+      const blob = crop && await crop.blob(), cache = await store('demos'); if (blob) d.logo = Date.now();
+      const { id, ...body } = d; dirty = false; save('draft', null);
+      await cache?.put(`api/demo/${id}`, new Response(JSON.stringify(d), { headers: { 'Content-Type': 'application/json' } }));
+      if (blob) { await cache?.put(`api/demo/${id}/logo`, new Response(blob, { headers: { 'Content-Type': blob.type } })); await stash(id, blob); }
+      if (!d.logo) await cache?.delete(`api/demo/${id}/logo`);
+      mutate('PUT', 'demos', id, body); if (blob) sendImage(id, `api/logos/${id}`); // seguidos, para que lleguen juntos
+      demoReady(p, id);
+    } catch { b.disabled = false; toast('No se pudo guardar la demo. Inténtalo de nuevo.'); }
+  } }, prev, spotFor,
+    el('h3', { textContent: 'Su logo' }), finds,
+    el('p', { className: 'muted', textContent: net ? `Abre su ${net}, guarda su foto de perfil o haz una captura, y elígela aquí.` : 'Elige una foto de su letrero o su logo. Si no tiene, la demo usa sus iniciales.' }),
+    el('div', { className: 'row' }, net && profile(social), el('label', { className: 'btn' }, icon('image-plus'), 'Elegir imagen', file), paste),
+    el('h3', { textContent: 'Color' }), swatches, field('Nombre en la demo', name), field('Rubro', rub),
+    el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar demo' })));
+  sheet('Preparar su demo', f); $('sheet').classList.add('full');
+  palette(old?.color ? [old.color, old.accent].filter(Boolean) : []);
+  if (shared) { use(shared); shared = null; }
+  else if (!old?.logo && p.web && !LOCAL) {
+    finds.append(el('p', { className: 'muted', textContent: 'Buscando el logo en su web…' }));
+    readWeb(p.web).then(r => {
+      if (!finds.isConnected) return;
+      finds.replaceChildren(...(r.logos.length ? [el('p', { className: 'muted', textContent: 'Encontré esto en su web:' }), el('div', { className: 'finds' }, ...r.logos.map((u, i) => el('button', { type: 'button', 'aria-label': `Imagen ${i + 1} de su web`, onclick: () => use(u) }, el('img', { src: u, alt: '' }))))] : [el('p', { className: 'muted', textContent: 'Su web no muestra un logo que se pueda usar.' })]), ...(!net && r.social?.length ? [el('div', { className: 'row' }, profile(r.social[0]))] : []));
+      if (r.logos.length && !crop) use(r.logos[0]);
+    }, () => finds.replaceChildren(el('p', { className: 'muted', textContent: 'No se pudo leer su web. Elige la imagen a mano.' })));
+  }
+}
+const readImage = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => { if (!i.naturalWidth) { i.width = i.height = 512; } ok(i); }; i.onerror = no; i.src = src; });
+function qr(text) {
+  const q = qrcode(0, text.length > 300 ? 'L' : 'M'); q.addData(text); q.make(); const n = q.getModuleCount(); let path = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) path += `M${x} ${y}h1v1h-1z`;
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', `-3 -3 ${n + 6} ${n + 6}`); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'Código QR de la demo'); s.setAttribute('shape-rendering', 'crispEdges'); p.setAttribute('d', path); s.append(p); return s;
+}
+async function demoReady(p, id) {
+  close(); const d = data.demos.find(x => x.id === id); if (!d) return; await prepareLink(d).catch(() => {});
+  const link = demoLink(d), wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
+  sheet(d.name, demoCardStatic(d), wait && offline ? el('p', { className: 'muted', textContent: 'En tu celular ya funciona. El enlace y el QR se activan cuando tengas conexión.' }) : null,
+    el('a', { className: 'main wide', href: links.get(linkKey(d))?.open || link, target: '_blank', rel: 'noopener' }, icon('presentation'), 'Abrir la demo'),
+    el('div', { className: 'row' }, whatsapp(p, msg, 'Enviar por WhatsApp'), btn('share-2', 'Compartir', { onclick: () => navigator.share ? navigator.share({ title: d.name, text: msg }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Enlace copiado')) }), btn('pencil', 'Cambiar', { onclick: () => demoSheet(p) })),
+    el('div', { className: 'qr' }, qr(demoUrl(d)), el('p', { textContent: 'Que lo escanee con su celular' }), LOCAL && d.logo ? el('small', { className: 'muted', textContent: 'En esta versión de prueba, el QR abre la demo sin el logo. El enlace de WhatsApp sí lo lleva.' }) : null),
+    btn('trash-2', 'Borrar demo', { className: 'btn danger wide', onclick: async () => { if (!confirm(`¿Borrar la demo de ${d.name}? Su enlace dejará de funcionar.`)) return; mutate('DELETE', 'demos', id); const c = await store('demos'); c?.delete(`api/demo/${id}`); c?.delete(`api/demo/${id}/logo`); close(); toast('Demo borrada'); } }));
+  $('sheet').classList.add('full');
+}
+const demoCardStatic = d => { const b = el('div', { className: 'demo-card flat' }, logoView(d), el('span', {}, el('strong', { textContent: 'Demo lista' }), el('small', { textContent: d.views ? `La abrieron ${d.views} ${d.views === 1 ? 'vez' : 'veces'}, la última ${fmt(d.seen_at)}` : LOCAL ? rubroBy(d.rubro).name : 'Todavía no la han abierto' }))); paintDemo(b, d); return b; };
+
+/* ---------- fotos ---------- */
+async function shrink(file) {
+  const img = await createImageBitmap(file, { imageOrientation: 'from-image' }), k = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const c = el('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) }); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('foto')), 'image/jpeg', .74));
+}
+async function stash(id, blob) { // la imagen espera en el celular hasta que haya conexión
+  const c = await store('fotos'); if (!c) { toast('Este navegador no puede guardar fotos.'); return false; }
+  await c.put(`local/${id}`, new Response(blob, { headers: { 'Content-Type': blob.type } })); return true;
+}
+const sendImage = (id, url) => { edits++; queue({ method: 'PUT', url, id, photo: 1 }); };
+async function savePhoto(id, blob) {
+  if (!await stash(id, blob)) return;
+  const p = data.places.find(x => x.id === id); if (p) p.photo = Date.now();
+  sendImage(id, `api/photos/${id}`);
+}
+const picker = (text, onPick) => {
+  const input = el('input', { type: 'file', accept: 'image/*', capture: 'environment', className: 'file', onchange: async () => {
+    const f = input.files[0]; if (!f) return; input.value = '';
+    try { await onPick(await shrink(f)); } catch { toast('No se pudo leer esa foto. Prueba con otra.'); }
+  } });
+  return el('label', { className: 'btn' }, icon('camera'), text, input);
+};
+function photoBox(p) {
+  const box = el('div', { className: 'photo' }), add = text => picker(text, async b => { await savePhoto(p.id, b); show(); toast('Foto guardada'); });
+  const show = async () => {
+    const cur = current(p), local = await (await (await store('fotos'))?.match(`local/${p.id}`))?.blob();
+    if (!cur.photo && !local) return box.replaceChildren(add('Foto de la fachada'));
+    const img = el('img', { alt: `Fachada de ${cur.name}`, src: local ? URL.createObjectURL(local) : `api/photos/${p.id}?v=${cur.photo}` });
+    img.onerror = () => img.replaceWith(el('p', { className: 'muted', textContent: 'La foto se verá cuando haya conexión.' }));
+    box.replaceChildren(img, add('Cambiar foto'));
+  };
+  show(); return box;
+}
+
+const dayAt = (n, h = 10) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(h, 0, 0, 0); return d.getTime(); };
+// box: el cuadro de un negocio nuevo; al editar no se pasa.
+function form(p, box) {
+  close(); setFollow(false);
+  let status = p.status, reason = p.reason || '', photo = null, src = p.src || null;
+  const own = box || boxOf(p), shape = own ? partsOf(own)[p.part] || own.shape : null;
+  if (shape) { showPoint(p, 18.3); highlight(shape, STATE_COLOR[status]); }
+  const name = el('input', { maxLength: 120, value: p.name || '', placeholder: 'Ej. Barbería San José' });
+  const cat = el('select', {}, ...['', ...new Set([...TYPES, p.category].filter(Boolean))].map(t => el('option', { value: t, textContent: t || 'Sin especificar' })));
+  cat.value = p.category || '';
+  const contact = el('input', { maxLength: 80, value: p.contact || '', placeholder: '¿Con quién hablaste?' });
+  const phone = el('input', { type: 'tel', maxLength: 40, value: p.phone || '' });
+  const rem = el('input', { type: 'datetime-local', value: p.remind_at ? toLocal(p.remind_at) : '', 'aria-label': 'Fecha y hora para volver' });
+  const site = el('input', { inputMode: 'url', autocapitalize: 'none', maxLength: 500, value: p.website || '', placeholder: 'mitienda.com o su Facebook' });
+  const made = el('textarea', { autocapitalize: 'none', value: (p.links || []).join('\n'), placeholder: 'Un enlace por línea' });
+  const address = el('input', { maxLength: 160, value: p.address || '', placeholder: 'Ej. San José 245' });
+  const note = el('textarea', { maxLength: 2000, placeholder: '¿Qué te dijeron?' });
+  const email = el('input', { type: 'email', maxLength: 120, value: p.email || '' });
+  const ideas = el('div');
+  const offer = () => {
+    const rows = suggest(p, name.value);
+    ideas.replaceChildren(...(rows.length ? [el('p', { className: 'muted', textContent: '¿Es uno de estos? Tócalo y se llenan los datos.' }),
+      ...rows.map(([d, s]) => el('button', { type: 'button', className: 'item', onclick: () => {
+        fill(s); ideas.replaceChildren(el('p', { className: 'muted', textContent: `Datos públicos de "${s.name}" copiados. Confírmalos en el local.` }));
+      } }, el('i', { className: 'rub low' }, icon(rubroBy(s.rubro)?.icon || 'store')), el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: [s.address, s.phone && 'con teléfono', webState(s)[1].toLowerCase()].filter(Boolean).join(' · ') })), el('small', { textContent: meters(d) })))] : []));
+  };
+  if (box) { name.addEventListener('input', offer); offer(); }
+  const fill = s => {
+    name.value = s.name; cat.value = rubroBy(s.rubro)?.name || 'Otro'; phone.value = s.phone; email.value = s.email;
+    site.value = toLink(s.web || s.social) || ''; address.value = s.address; src = s.src; dirty = true;
+  };
+  const when = choice('Volver', [[0, 'No'], [1, 'Mañana'], [3, 'En 3 días'], [7, 'En 1 semana'], ['x', 'Otra fecha']], p.remind_at ? 'x' : 0, v => { rem.hidden = v !== 'x'; rem.value = v === 0 ? '' : v === 'x' ? rem.value || toLocal(dayAt(1)) : toLocal(dayAt(v)); dirty = true; });
+  rem.hidden = !p.remind_at;
+  const saved = box && data.boxes.some(b => b.id === box.id);
+  const preview = el('div', { className: 'photo' }), shoot = text => picker(text, b => { photo = b; dirty = true; preview.replaceChildren(el('img', { alt: 'Foto de la fachada', src: URL.createObjectURL(b) }), shoot('Cambiar foto')); });
+  preview.append(shoot('Foto de la fachada'));
+  const f = el('form', { noValidate: true },
+    colors(status, reason, (s, r) => {
+      status = s; dirty = true; if (shape) highlight(shape, STATE_COLOR[s]);
+      if (r && r !== reason && /dueño|adelante/.test(r) && !rem.value) when.children[r.includes('dueño') ? 1 : 3].click(); // conviene volver
+      reason = r;
+    }),
+    field('Nombre del local', name), box && ideas, field('Rubro', cat), box && field('Notas', note), box && preview,
+    el('div', { className: 'f' }, el('span', { textContent: '¿Cuándo vuelvo?' }), when, rem),
+    el('details', { open: !box }, el('summary', { textContent: 'Contacto y web' }), field('Persona de contacto', contact), field('Teléfono', phone), field('Dirección y número', address), field('Correo', email),
+      field('Web actual del local', site), field('Webs que le hicimos', made)),
+    box && el('details', {}, el('summary', { textContent: '¿El cuadro no coincide con la casa?' }), el('div', { className: 'row' }, btn('layers', 'Dividir cuadro', { onclick: () => leave() && divide(box) }), ...looks(() => p),
+      saved && !inBox(box.id).length && btn('trash-2', box.custom ? 'Quitar cuadradito' : 'Quitar división', { className: 'btn danger', onclick: () => { mutate('DELETE', 'boxes', box.id); close(); } }))),
+    el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar' })));
+  f.onsubmit = async e => {
+    e.preventDefault();
+    if (!status) { $('s-body').scrollTop = 0; return toast('Elige un color: rojo, amarillo o verde.'); }
+    const website = toLink(site.value), links = made.value.split(/\s+/).filter(Boolean).map(toLink);
+    const show = (m, i) => { toast(m); i.closest('details').open = true; i.focus(); };
+    if (website === null) return show('Revisa la web del local: no parece una dirección válida.', site);
+    if (links.includes(null) || links.length > 20) return show('Revisa los enlaces: uno por línea, máximo 20.', made);
+    const id = p.id || newId(), now = p.id ? current(p) : p;
+    const body = { name: name.value.trim() || cat.value || 'Sin nombre', status, reason, lat: now.lat, lng: now.lng, box: now.box || null, part: now.part ?? 0,
+      website, links, ...(website !== (p.website || '') && { scan: null }), category: cat.value, contact: contact.value.trim(), phone: phone.value.trim(), address: address.value.trim(), email: email.value.trim(), src,
+      remind_at: rem.value ? new Date(rem.value).getTime() : null, created_at: p.created_at || Date.now() };
+    if (box && !saved) mutate('PUT', 'boxes', box.id, { shape: box.shape, parts: box.parts, turn: box.turn, custom: box.custom });
+    mutate('PUT', 'places', id, body);
+    if (note.value.trim()) addNote(id, note.value.trim(), status);
+    if (!LOCAL && body.remind_at && 'Notification' in window && Notification.permission === 'default') enablePush();
+    const inRoute = route?.stops.some(s => s.src === src);
+    setPending(null); close(); go(now, Math.max(map.getZoom(), 17.6)); splash(now, status);
+    const n = inRoute && nextStop();
+    if (n) toast(`Guardado. Sigue: ${n.name}, a ${meters(dist(now, n))}`, 'Ver', () => { today(); showPoint(n, 16.5); }); else toast(inRoute ? 'Guardado. ¡Terminaste tu ruta!' : 'Local guardado');
+    if (photo) await savePhoto(id, photo);
+  };
+  if (box && pending) { fill(pending); ideas.replaceChildren(); dirty = false; }
+  sheet(box ? 'Marcar este local' : 'Editar local', f);
+}
+// La casa recién pintada lanza una onda de su color.
+const splash = (p, status) => { const e = el('div', { className: `splash ${status}` }, el('i')), m = new maplibregl.Marker({ element: e }).setLngLat(p).addTo(map); setTimeout(() => m.remove(), 1100); navigator.vibrate?.(25); };
+
+const addNote = (place_id, text, status) => mutate('PUT', 'notes', newId(), { place_id, text, status, at: Date.now() });
+const fields = p => ({ name: p.name, status: p.status, reason: p.reason || '', lat: p.lat, lng: p.lng, category: p.category, contact: p.contact, phone: p.phone, address: p.address || '', email: p.email || '', src: p.src || null, remind_at: p.remind_at, created_at: p.created_at, box: p.box || null, part: p.part ?? 0, website: p.website || '', links: p.links || [] });
+const current = p => data.places.find(x => x.id === p.id) || p;
+
+const webView = s => [
+  s.partial && el('p', { className: 'muted', textContent: 'Esta web muestra poco contenido al analizarla. Confirma los resultados abriéndola.' }),
+  s.missing.length && el('strong', { textContent: 'Puedes ofrecerle' }), s.missing.length && el('ul', {}, ...s.missing.map(t => el('li', { textContent: t }))),
+  s.has.length && el('p', { className: 'muted', textContent: `Ya tiene: ${s.has.join(', ')}.` }),
+  (s.phones.length || s.emails.length) && el('p', { textContent: `Contacto en su web: ${[...s.phones, ...s.emails].join(', ')}` }),
+  ...(s.social || []).slice(0, 3).map(u => el('p', {}, webLink(u))),
+].filter(Boolean);
+const copyPitch = (p, missing) => btn('list-checks', 'Copiar propuesta', { onclick: () => navigator.clipboard.writeText(pitch(p, missing.slice(0, 4))).then(() => toast('Propuesta copiada. Revísala antes de enviarla.'), () => toast('No se pudo copiar')) });
+// Lee la web de un negocio una sola vez por sesión: sirve para la propuesta y para sacar su logo.
+const websRead = new Map();
+const readWeb = u => { if (!websRead.has(u)) { const job = call('GET', `api/web?u=${encodeURIComponent(u)}`); websRead.set(u, job); job.catch(() => websRead.delete(u)); } return websRead.get(u); };
+function webCheck(s) {
+  const box = el('div', { className: 'web' }, el('h3', { textContent: 'Su página web' }), el('p', { textContent: 'Mira qué le falta antes de entrar.' }));
+  const b = btn('search', 'Revisar su web', { onclick: async () => {
+    b.disabled = true; b.lastChild.textContent = 'Revisando…';
+    try { const r = await readWeb(s.web); box.replaceChildren(el('h3', { textContent: 'Su página web' }), ...webView(r), el('div', { className: 'row' }, r.missing.length ? copyPitch(s, r.missing) : null)); }
+    catch (e) { toast(e.code ? e.message : 'No hay conexión'); b.disabled = false; b.lastChild.textContent = 'Reintentar'; }
+  } });
+  box.append(b); return box;
+}
+function webBox(p) {
+  const s = p.scan;
+  const box = el('div', { className: 'web' }, el('h3', { textContent: 'Página web' }));
+  if (!p.website) box.append(el('p', { textContent: 'Sin web registrada. Si no tiene, puedes ofrecerle una.' }), el('button', { className: 'btn', textContent: 'Agregar web', onclick: () => form(current(p)) }));
+  else {
+    const go = el('button', { className: 'btn', textContent: s ? 'Volver a analizar' : 'Analizar web', hidden: LOCAL });
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = 'Analizando…';
+      try {
+        await sync(); // el servidor necesita tener la web guardada antes de analizarla
+        if (outbox.length) throw new Error('Necesitas conexión para analizar la web');
+        await call('POST', `api/scan/${p.id}`); await sync();
+        // Solo se vuelve a dibujar si la ficha sigue abierta y sin un comentario a medio escribir.
+        const nuevo = go.isConnected && webBox(current(p)); if (nuevo) box.replaceWith(nuevo);
+      } catch (e) { toast(e.code || e.message.startsWith('Necesitas') ? e.message : 'No hay conexión'); go.disabled = false; go.textContent = 'Reintentar análisis'; }
+    };
+    box.append(el('p', {}, webLink(p.website)));
+    if (s) {
+      box.append(...webView(s));
+      box.append(el('p', { className: 'muted', textContent: `Análisis automático de la portada, ${fmt(s.at)}` }));
+    }
+    const row = el('div', { className: 'row' }, go);
+    if (s?.missing.length) row.append(copyPitch({ ...p, rubro: RUBROS.find(r => r.name === p.category)?.key }, s.missing));
+    box.append(row);
+  }
+  if (p.links?.length) box.append(el('h3', { textContent: 'Webs que le he creado', style: 'margin-top:14px' }), ...p.links.map(u => el('p', {}, webLink(u))));
+  return box;
+}
+
+function openPlace(id) {
+  const p = data.places.find(x => x.id === id); if (!p) return;
+  close(); setFollow(false); showPoint(p, 17.6);
+  const box = boxOf(p); if (box) highlight(partsOf(box)[p.part] || box.shape, STATE_COLOR[p.status]);
+  let status = p.status;
+  const text = el('textarea', { required: true, maxLength: 2000, placeholder: '¿Qué pasó en esta visita?' });
+  const f = el('form', {}, colors(status, p.reason, (s, r) => {
+    status = s; const cur = data.places.find(x => x.id === id); if (cur) mutate('PUT', 'places', id, { ...fields(cur), status: s, reason: r });
+    if (box) highlight(partsOf(box)[p.part] || box.shape, STATE_COLOR[s]);
+  }), field('Comentario', text), el('button', { className: 'main wide', textContent: 'Guardar comentario' }));
+  f.onsubmit = e => { e.preventDefault(); if (text.value.trim()) { addNote(id, text.value.trim(), status); openPlace(id); } };
+  const notes = data.notes.filter(n => n.place_id === id).sort((a, b) => b.at - a.at), rubro = RUBROS.find(r => r.name === p.category)?.key;
+  sheet(p.name,
+    el('p', { className: 'muted', textContent: [p.category, p.address, p.contact, p.phone, p.email].filter(Boolean).join(' · ') || 'Sin más datos' }),
+    p.remind_at && el('div', { className: `back${p.remind_at <= Date.now() ? ' late' : ''}` }, el('span', { textContent: `Volver: ${fmt(p.remind_at)}` }),
+      el('button', { className: 'btn', textContent: 'Ya volví', onclick: () => { mutate('PUT', 'places', id, { ...fields(data.places.find(x => x.id === id) || p), remind_at: null }); openPlace(id); } })),
+    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), callBtn(p), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
+    f, el('h3', { textContent: 'Historial' }),
+    ...(notes.length ? notes.map(n => el('div', { className: 'note' }, el('small', {}, dot(n.status), `${n.author}, ${fmt(n.at)}`), n.text)) : [el('p', { className: 'muted', textContent: `Lo marcó ${p.created_by}, ${fmt(p.created_at)}. Todavía no hay comentarios.` })]),
+    photoBox(p), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p),
+    el('div', { className: 'row' }, ...looks(() => p), box && btn('layers', 'Dividir cuadro', { onclick: () => leave() && divide(box) }),
+      btn('trash-2', 'Borrar', { className: 'btn danger', onclick: () => { if (confirm(`¿Borrar "${p.name}", su foto y sus comentarios?`)) { mutate('DELETE', 'places', id); close(); } } })));
+}
+
+const item = (p, sub, late) => el('button', { className: 'item', onclick: () => openPlace(p.id) }, el('i', { className: `rub ${p.status}` }, icon(STATUS[p.status][1])),
+  el('span', {}, el('strong', { textContent: p.name }), el('small', { textContent: sub, className: late ? 'late' : '' })),
+  el('small', { textContent: me ? meters(dist(me, p)) : '' }));
+
+$('b-list').onclick = () => {
+  if (!tab('b-list')) return;
+  let state = ''; const cities = [...new Set(data.places.map(p => cityOf(p)[0]))].sort();
+  const q = el('input', { type: 'search', placeholder: 'Nombre, rubro, contacto o vendedor', 'aria-label': 'Buscar' }), out = el('div');
+  const only = el('select', { 'aria-label': 'Más filtros' }, ...[['', 'Todos los locales'], ...cities.map(c => [`en ${c}`, `Solo ${c}`]), ['mio', 'Los que marqué yo'], ['none', 'Sin página web'], ['todo', 'Con mejoras para ofrecer'], ['demo', 'Con demo preparada'], ['mine', 'Con webs que hicimos']].map(([value, textContent]) => el('option', { value, textContent })));
+  const pass = { '': () => true, ...Object.fromEntries(cities.map(c => [`en ${c}`, p => cityOf(p)[0] === c])), mio: p => p.created_by === data.user, none: p => !p.website, todo: p => p.scan?.missing.length, mine: p => p.links?.length, demo: p => demoOf(p) };
+  const paintList = () => {
+    const rows = data.places.filter(p => (!state || p.status === state) && pass[only.value](p) && plain([p.name, p.category, p.contact, p.phone, p.address, p.created_by].join(' ')).includes(plain(q.value)))
+      .sort((a, b) => me ? dist(me, a) - dist(me, b) : b.created_at - a.created_at);
+    out.replaceChildren(...(rows.length ? rows.slice(0, 200).map(p => item(p, [p.reason || STATUS[p.status][0], p.category, p.created_by].filter(Boolean).join(' · '))) : [el('p', { className: 'muted', textContent: data.places.length ? 'Ningún local coincide.' : 'Aún no hay locales. Acércate en el mapa y toca el cuadradito de una tienda.' })]));
+    if (rows.length > 200) out.append(el('p', { className: 'muted', textContent: `Se muestran 200 de ${rows.length}. Usa el buscador.` }));
+  };
+  q.oninput = only.onchange = paintList; paintList();
+  sheet('Visitados', q, choice('Resultado', [['', 'Todos'], ...Object.entries(STATUS).map(([k, [n]]) => [k, n])], '', v => { state = v; paintList(); }), only, out);
+};
+
+/* ---------- equipo ---------- */
+const monday = n => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7 + n * 7); return d.getTime(); };
+// Una visita es un local y un día con un cambio de color o un comentario. El resultado es el último de la semana.
+function week(n) {
+  const from = monday(n), to = monday(n + 1), byId = new Map(data.places.map(p => [p.id, p])), visits = new Map(), last = new Map(), days = Array(7).fill(0);
+  for (const x of [...data.moves, ...data.notes].filter(x => x.at >= from && x.at < to && byId.has(x.place_id)).sort((a, b) => a.at - b.at)) {
+    const day = (new Date(x.at).getDay() + 6) % 7, k = `${x.author}|${x.place_id}|${day}`;
+    if (!visits.has(k)) { visits.set(k, x); days[day]++; }
+    if ('reason' in x) last.set(x.place_id, x);
+  }
+  const group = key => {
+    const out = {}, row = k => out[k] ||= { visits: 0, yellow: 0, green: 0, red: 0 };
+    for (const x of visits.values()) row(key(x)).visits++;
+    for (const x of last.values()) row(key(x))[x.status]++;
+    return Object.entries(out).sort((a, b) => b[1].green - a[1].green || b[1].visits - a[1].visits);
+  };
+  const why = {}; for (const x of last.values()) if (x.status === 'red' && x.reason) why[x.reason] = (why[x.reason] || 0) + 1;
+  return { from, to, days, people: group(x => x.author), cities: group(x => cityOf(byId.get(x.place_id))[0]), why: Object.entries(why).sort((a, b) => b[1] - a[1]), total: visits.size };
+}
+// Copia de los datos en un archivo, con fotos y logos. Sirve para pasar lo de la versión de prueba al servidor.
+async function backup() {
+  const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, images: {} }, c = await store('fotos'), k = await store('demos');
+  const read = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
+  for (const p of data.places.filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
+  for (const d of data.demos.filter(d => d.logo)) { const b = await (await k?.match(`api/demo/${d.id}/logo`) || await fetch(`api/demo/${d.id}/logo`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[d.id] = await read(b); }
+  const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' })), download: `visitas-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); toast('Copia guardada en tus descargas');
+}
+async function restore(file) {
+  try {
+    const b = JSON.parse(await file.text()); if (b.app !== 'mapa-visitas') throw 0;
+    if (!confirm(`Se agregarán ${b.places.length} locales y ${b.demos.length} demos a tu cuenta. ¿Continuar?`)) return;
+    const image = id => { const m = /^data:(image\/\w+);base64,(.+)$/.exec(b.images[id] || ''); return m && new Blob([Uint8Array.from(atob(m[2]), c => c.charCodeAt(0))], { type: m[1] }); };
+    for (const x of b.boxes) mutate('PUT', 'boxes', x.id, { shape: x.shape, parts: x.parts, turn: x.turn, custom: x.custom });
+    for (const p of b.places) { mutate('PUT', 'places', p.id, fields(p)); const i = image(p.id); if (i) await savePhoto(p.id, i); }
+    for (const n of b.notes) mutate('PUT', 'notes', n.id, { place_id: n.place_id, text: n.text, status: n.status, at: n.at });
+    for (const t of b.tracks) mutate('PUT', 'tracks', t.id, { at: t.at, points: t.points });
+    for (const { id, ...d } of b.demos) { const i = image(id); if (i) { await (await store('demos'))?.put(`api/demo/${id}/logo`, new Response(i)); await stash(id, i); } mutate('PUT', 'demos', id, d); if (i) sendImage(id, `api/logos/${id}`); }
+    toast(`Listo: ${b.places.length} locales cargados`);
+  } catch { toast('Ese archivo no es una copia del mapa de visitas.'); }
+}
+$('b-team').onclick = () => { if (tab('b-team')) team(0); };
+function team(n) {
+  close(); active('b-team');
+  const w = week(n), d = t => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short' }), top = Math.max(1, ...w.days), names = ['L', 'M', 'M', 'J', 'V', 'S', 'D'], long = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+  const table = (first, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...[first, 'Visitas', 'Interés', 'Ventas'].map(t => el('th', { textContent: t, scope: 'col' })))),
+    el('tbody', {}, ...rows.map(([k, r]) => el('tr', {}, el('th', { textContent: k, scope: 'row' }), ...[r.visits, r.yellow, r.green].map(v => el('td', { textContent: v }))))));
+  const km = data.tracks.filter(t => t.at >= w.from && t.at < w.to).reduce((s, t) => s + length(t.points), 0), most = w.why[0]?.[1] || 1;
+  sheet('Equipo',
+    el('div', { className: 'weeks' }, el('button', { 'aria-label': 'Semana anterior', onclick: () => team(n - 1) }, icon('chevron-left')), el('strong', { textContent: n === 0 ? 'Esta semana' : n === -1 ? 'Semana pasada' : `${d(w.from)} al ${d(w.to - 1)}` }), el('button', { 'aria-label': 'Semana siguiente', disabled: n === 0, onclick: () => team(n + 1) }, icon('chevron-right'))),
+    ...(w.total ? [table('Vendedor', w.people), w.cities.length > 1 ? table('Ciudad', w.cities) : null,
+      el('h3', { textContent: 'Visitas por día' }),
+      el('div', { className: 'days', role: 'img', 'aria-label': w.days.map((v, i) => `${long[i]} ${v}`).join(', ') }, ...w.days.map((v, i) => el('div', { title: `${long[i]}: ${v}` }, el('small', { textContent: v || '' }), el('i', { style: `height:${v / top * 74}px` }), el('span', { textContent: names[i] })))),
+      ...(w.why.length ? [el('h3', { textContent: 'Por qué dijeron que no' }), ...w.why.map(([k, v]) => el('div', { className: 'why-row' }, el('span', { textContent: k }), el('b', { textContent: v }), el('i', { style: `width:${v / most * 100}%` })))] : []),
+      km > 0 && el('p', { className: 'muted', textContent: `Recorrido con GPS: ${meters(km)}` })] : [el('p', { className: 'muted', textContent: 'Todavía no hay visitas en esta semana.' })]),
+    el('h3', { textContent: 'Datos y sesión' }), LOCAL && el('p', { className: 'muted', textContent: 'Versión de prueba: tus visitas se guardan solo en este celular y nadie más las ve. Guarda una copia para pasarlas al sistema definitivo.' }),
+    el('div', { className: 'row' }, btn('download', 'Guardar copia', { onclick: backup }), !LOCAL && el('label', { className: 'btn' }, icon('clipboard-paste'), 'Cargar copia', el('input', { type: 'file', accept: '.json,application/json', className: 'file', onchange: e => e.target.files[0] && restore(e.target.files[0]) })),
+      !LOCAL && btn('download', 'Todo en Excel', { href: 'api/export.csv', target: '_self', download: 'visitas.csv' }), !LOCAL && btn('download', 'Solo interesados', { href: 'api/export.csv?solo=interesados', target: '_self', download: 'interesados.csv' }),
+      LOCAL && data.places.some(p => p.id.startsWith('ejemplo-')) && btn('trash-2', 'Quitar ejemplos', { onclick: () => { for (const p of data.places.filter(p => p.id.startsWith('ejemplo-'))) { mutate('DELETE', 'places', p.id); if (p.box && !inBox(p.box).length) mutate('DELETE', 'boxes', p.box); } team(0); toast('Listo, solo quedan tus visitas'); } }),
+      btn('log-out', `Salir (${data.user || ''})`, { onclick: async () => {
+        if (LOCAL && !confirm('Al salir se borran las visitas de este celular. ¿Ya guardaste una copia?')) return;
+        if (outbox.length || track) return toast('Primero detén el recorrido y espera a que se envíen los cambios.');
+        try { const s = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription(); await s?.unsubscribe(); await call('POST', 'api/logout'); localStorage.clear(); location.reload(); } catch { toast('No hay conexión. Inténtalo de nuevo.'); }
+      } })));
+}
+
+$('b-add').onclick = async () => {
+  if (!leave()) return;
+  close(); toast('Buscando tu ubicación…');
+  const p = await position(); if (!p) return;
+  setFollow(false); go(p, 18.6); toast('Toca el cuadradito de la tienda.');
+};
+for (const b of document.querySelectorAll('nav button')) b.prepend(icon(b.dataset.icon));
+
+/* ---------- notificaciones ---------- */
+async function enablePush() {
+  if (!('Notification' in window) || !navigator.serviceWorker || !window.PushManager)
+    return toast('En iPhone: Compartir → Agregar a inicio, abre la app desde ese ícono y vuelve a intentarlo.');
+  try {
+    if (await Notification.requestPermission() !== 'granted') return toast('Las notificaciones están bloqueadas en tu navegador.');
+    await subscribe(); toast('Notificaciones activadas');
+  } catch { toast('No se pudieron activar las notificaciones. Inténtalo con conexión.'); }
+}
+async function subscribe() {
+  const reg = await navigator.serviceWorker.ready;
+  const key = Uint8Array.from(atob(data.pushKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const s = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await call('POST', 'api/subs', s.toJSON());
+}
+navigator.serviceWorker?.register('sw.js').catch(() => {});
+navigator.serviceWorker?.addEventListener('message', e => openPlace(e.data));
+
+// La imagen que se compartió desde Facebook, Instagram o la galería entra directo a la demo que se estaba preparando.
+async function receive() {
+  history.replaceState(null, '', location.pathname);
+  const c = await store('demos'), f = await (await c?.match('compartido'))?.blob(); if (!f) return; c.delete('compartido'); shared = f;
+  const p = load('draft', null); if (p) return demoSheet(p);
+  toast('Imagen recibida. Abre un negocio y toca "Preparar su demo".');
+}
+
+render(); showZone();
+sync().then(() => {
+  if (!$('login').hidden) return;
+  refreshShops(); if (!view) zones();
+  if (location.hash.length > 1) openPlace(location.hash.slice(1));
+  if (location.search.includes('compartido')) receive();
+  if (data.pushKey && 'Notification' in window && Notification.permission === 'granted') subscribe().catch(() => {});
+});
+navigator.permissions?.query({ name: 'geolocation' }).then(p => p.state === 'granted' && startGps()).catch(() => {});
+}

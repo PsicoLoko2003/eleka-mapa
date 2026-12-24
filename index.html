@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="robots" content="noindex,nofollow">
+<title>Mapa de visitas ELEKA</title>
+<meta name="theme-color" content="#10201a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preload" href="fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="map" aria-label="Mapa"></main>
+
+<header>
+  <div class="bar">
+    <button id="zone" aria-label="Cambiar de zona"><span id="zone-name">Elegir zona</span></button>
+    <div id="filters" role="group" aria-label="Mostrar en el mapa"></div>
+  </div>
+  <p id="sync" role="status" hidden></p>
+  <button id="pending" hidden></button>
+  <div id="toast" role="status" hidden></div>
+</header>
+
+<div class="tools">
+  <button id="b-layers" aria-label="Qué se ve en el mapa"></button>
+  <button id="b-track" aria-label="Grabar recorrido"></button>
+  <button id="gps" aria-label="Ir a mi ubicación"></button>
+</div>
+
+<section id="sheet" hidden aria-labelledby="s-title">
+  <div class="top"><i class="grip"></i><h2 id="s-title" tabindex="-1"></h2><button id="s-close" aria-label="Cerrar"></button></div>
+  <div id="s-body"></div>
+</section>
+
+<nav aria-label="Menú">
+  <button id="b-hoy" data-icon="calendar-check">Hoy<em id="badge" hidden></em></button>
+  <button id="b-pros" data-icon="store">Prospectos</button>
+  <button id="b-add" data-icon="plus">Marcar</button>
+  <button id="b-list" data-icon="list-checks">Visitados</button>
+  <button id="b-team" data-icon="users">Equipo</button>
+</nav>
+
+<section id="login" hidden>
+  <form id="f-login">
+    <h1>Mapa de visitas ELEKA</h1>
+    <p>A quién visitar hoy, qué te dijeron y por dónde ya pasó el equipo.</p>
+    <label>Tu nombre<input id="l-name" required maxlength="40" autocomplete="name" autocapitalize="words" enterkeyhint="next"></label>
+    <input id="l-code" type="hidden">
+    <label class="tick"><input id="l-examples" type="checkbox" checked>Empezar con visitas de ejemplo</label>
+    <p class="fine">Versión de prueba: lo que marques se guarda solo en este celular.</p>
+    <p id="l-err" class="err" role="alert"></p>
+    <button class="main wide">Entrar</button>
+  </form>
+</section>
+<script src="vendor/maplibre-gl-csp.js"></script>
+<script src="rubros.js"></script>
+<script src="zonas.js"></script>
+<script src="icons.js"></script>
+<script src="demos.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="local.js"></script>
+<script src="mapa.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
