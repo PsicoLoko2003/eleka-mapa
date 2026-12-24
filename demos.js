@@ -33,11 +33,33 @@
   const initials = name => { const w = name.replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(x => x && !/^(de|la|el|los|las|del|y|barberia|barber|shop|salon|spa|nails|studio)$/i.test(plainText(x))); return ((w[0]?.[0] || name[0] || '?') + (w[1]?.[0] || '')).toUpperCase(); };
   const b64 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+  // El navegador agrega a cada webp un perfil de color de 480 bytes, más que el propio logo: aquí se queda solo la imagen.
+  const bytesOf = u => Uint8Array.from(atob(u.split(',')[1]), c => c.charCodeAt(0)), chars = b => { let s = ''; for (const x of b) s += String.fromCharCode(x); return s; };
+  const core = u => {
+    if (!u.startsWith('data:image/webp')) return null;
+    const b = bytesOf(u), v = new DataView(b.buffer);
+    for (let i = 12; i + 8 <= b.length;) { const n = v.getUint32(i + 4, true); if (chars(b.subarray(i, i + 4)) === 'VP8 ') return b.slice(i + 8, i + 8 + n); i += 8 + n + (n & 1); }
+    return null;
+  };
+  const webp = b => { const n = b.length + (b.length & 1), o = new Uint8Array(20 + n), v = new DataView(o.buffer); o.set([82, 73, 70, 70]); v.setUint32(4, 12 + n, true); o.set([87, 69, 66, 80, 86, 80, 56, 32], 8); v.setUint32(16, b.length, true); o.set(b, 20); return `data:image/webp;base64,${btoa(chars(o))}`; };
+  const facts = d => JSON.stringify([d.name, d.rubro, d.color || '', d.accent || '']);
+  // Un QR guarda números casi sin desperdicio. Por eso la demo viaja como un solo número: datos, un cero y el logo.
+  const digits = (d, logo) => { let h = '0x1'; for (const x of [...new TextEncoder().encode(facts(d)), 0, ...(logo || [])]) h += x.toString(16).padStart(2, '0'); return BigInt(h).toString(); };
+  const fromDigits = s => { const h = BigInt(s).toString(16).slice(1), b = Uint8Array.from(h.match(/../g), x => parseInt(x, 16)), z = b.indexOf(0); return [JSON.parse(new TextDecoder().decode(b.subarray(0, z))), z + 1 < b.length ? webp(b.slice(z + 1)) : '']; };
   Object.assign(globalThis, {
+    demoCore: core, demoWebp: webp, demoDigits: digits,
     DEMOS: D, demoTema: tema, demoInitials: initials, isHex,
     ELEKA_WHATSAPP: '51904753738', // número público de service.eleka.me
     // La versión sin servidor lleva los datos dentro del enlace.
-    demoPack: (d, logo) => b64(JSON.stringify([d.name, d.rubro, d.color || '', d.accent || ''])) + (logo ? `.${logo.replace(/^data:image\/(\w+);base64,/, '$1.').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}` : ''),
-    demoUnpack: s => { try { const [text, type, image] = s.split('.'), [name, rubro, color, accent] = JSON.parse(unb64(text)), logo = image ? `data:image/${type};base64,${image.replace(/-/g, '+').replace(/_/g, '/')}` : ''; return typeof name === 'string' && name && DEMOS[rubro] ? { name: name.slice(0, 80), rubro, color, accent, logo: /^data:image\/(webp|png|jpeg);base64,[\w+/=]+$/.test(logo) ? logo : '' } : null; } catch { return null; } },
+    demoPack: (d, logo) => b64(facts(d)) + (logo ? `.${logo.replace(/^data:image\/(\w+);base64,/, '$1.').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}` : ''),
+    demoUnpack: s => {
+      try {
+        let parts, logo;
+        if (/^n\d{20,6000}$/.test(s)) [parts, logo] = fromDigits(s.slice(1));
+        else { const [text, type, image] = s.split('.'); parts = JSON.parse(unb64(text)); logo = image ? `data:image/${type};base64,${image.replace(/-/g, '+').replace(/_/g, '/')}` : ''; }
+        const [name, rubro, color, accent] = parts;
+        return typeof name === 'string' && name && Object.hasOwn(D, rubro) ? { name: name.slice(0, 80), rubro, color, accent, logo: /^data:image\/(webp|png|jpeg);base64,[\w+/=]+$/.test(logo) ? logo : '' } : null;
+      } catch { return null; }
+    },
   });
 }

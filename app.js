@@ -469,14 +469,36 @@ function pitch(p, missing = [], link = demoOf(p) && demoLink(demoOf(p))) {
 }
 // Solo celulares de Perú: 9 dígitos que empiezan en 9, con o sin 51.
 const mobile = t => { const n = (t || '').replace(/\D/g, '').replace(/^51(?=9\d{8}$)/, ''); return /^9\d{8}$/.test(n) ? `51${n}` : ''; };
-const whatsapp = (p, text, label = 'WhatsApp') => mobile(p.phone) && btn('message-circle', label, { href: `https://wa.me/${mobile(p.phone)}?text=${encodeURIComponent(text)}` });
+const whatsapp = (p, text, label) => mobile(p.phone) && btn('whatsapp', label, { href: `https://wa.me/${mobile(p.phone)}?text=${encodeURIComponent(text)}` });
 function offerBox(p) {
   const r = rubroBy(p.rubro), own = demoOf(p);
   return el('div', { className: 'offer' }, el('h3', { textContent: 'Qué ofrecer' }), el('p', { textContent: r?.offer || 'Sistemas y páginas web de ELEKA' }),
     own ? demoCard(p, own) : r?.beauty && el('button', { className: 'main wide', onclick: () => leave() && demoSheet(p) }, icon('presentation'), 'Preparar su demo'),
-    el('div', { className: 'row' }, btn('play', r?.beauty ? 'Demo general' : 'Abrir demo', { href: r?.demo || 'https://service.eleka.me/sistemas/' }), whatsapp(p, pitch(p))));
+    el('div', { className: 'row' }, btn('play', r?.beauty ? 'Demo general' : 'Abrir demo', { href: r?.demo || 'https://service.eleka.me/sistemas/' })));
 }
-const callBtn = p => p.phone && btn('phone', 'Llamar', { href: `tel:${p.phone.replace(/[^\d+]/g, '')}`, target: '_self' });
+// Redes y contacto del negocio. Lo que se conoce se abre directo; lo que falta se busca con su nombre y su zona.
+function contactBox(p, part = 'all') {
+  const shop = p.src && p.src !== p.id ? shopBy(p.src) : null, [city, zone] = cityOf(p), where = [...new Set([zone, city === 'Otra zona' ? '' : city])].filter(Boolean).join(' ');
+  const urls = [p.social, p.web, p.website, shop?.social, shop?.web, ...(p.scan?.social || [])].map(u => u && toLink(u)).filter(Boolean), known = host => urls.find(u => new RegExp(`(^|\\.)${host}\\.com$`).test(new URL(u).hostname));
+  const name = `${p.name} ${where}`, google = host => `https://www.google.com/search?q=${encodeURIComponent(`${name} site:${host}.com`)}`, phone = p.phone || shop?.phone || urls.map(u => /wa\.me\/(\d+)/.exec(u)?.[1]).find(Boolean) || '', email = p.email || shop?.email || '', own = p.created_by, text = pitch({ ...p, rubro: p.rubro });
+  const tile = (ic, label, href, small, props = {}) => el(href ? 'a' : 'button', { className: `tile${small ? '' : ' on'}`, ...(href ? { href, ...(/^https/.test(href) && { target: '_blank', rel: 'noopener' }) } : { type: 'button' }), ...props }, icon(ic), el('span', { textContent: label }), small && el('small', { textContent: small }));
+  const net = (ic, label, search) => { const u = known(ic); return tile(ic, label, u || search, u ? '' : 'Buscar'); };
+  const need = (ic, label, what, input) => tile(ic, label, '', own ? 'Agregar' : 'No tiene', { onclick: () => {
+    if (!own) return toast(`No tiene ${what} público. Búscalo en sus redes o en Google.`);
+    if (!leave()) return; form(current(p)); const i = $('s-body').querySelector(`input[type=${input}]`); i.closest('details').open = true; i.scrollIntoView({ block: 'center' }); i.focus();
+  } });
+  const box = el('div', { className: 'contact' },
+    el('h3', { textContent: 'Infórmate antes de entrar' }), el('div', { className: 'tiles' }, net('facebook', 'Facebook', google('facebook')), net('instagram', 'Instagram', google('instagram')), net('tiktok', 'TikTok', `https://www.tiktok.com/search?q=${encodeURIComponent(name)}`),
+      tile('google', 'Opiniones', `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.name, p.address || shop?.address, where].filter(Boolean).join(', '))}`)),
+    ...(part === 'all' ? [el('h3', { textContent: 'Escríbele' }), el('div', { className: 'tiles' },
+      mobile(phone) ? tile('whatsapp', 'WhatsApp', `https://wa.me/${mobile(phone)}?text=${encodeURIComponent(text)}`) : need('whatsapp', 'WhatsApp', 'celular', 'tel'),
+      phone ? tile('phone', 'Llamar', `tel:${phone.replace(/[^\d+]/g, '')}`) : need('phone', 'Llamar', 'teléfono', 'tel'),
+      email ? tile('mail', 'Correo', `mailto:${encodeURIComponent(email).replace('%40', '@')}?subject=${encodeURIComponent(`Una demostración para ${p.name}`)}&body=${encodeURIComponent(text)}`) : need('mail', 'Correo', 'correo', 'email'),
+      tile('copy', 'Copiar mensaje', '', '', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Mensaje copiado. Pégalo en su Instagram, Facebook o TikTok.'), () => toast('No se pudo copiar')) }))] : []));
+  // Con la demo ya preparada, el enlace del mensaje lleva su logo.
+  const d = demoOf(p); if (LOCAL && d?.logo && !links.has(linkKey(d))) prepareLink(d).then(() => links.has(linkKey(d)) && box.isConnected && box.replaceWith(contactBox(p, part)), () => {});
+  return box;
+}
 function openShop(s) {
   close(); setFollow(false); showPoint(s, 17);
   const [k, label] = webState(s), link = s.web || s.social, [g, gl] = grade(s), r = route?.stops.some(x => x.src === s.src);
@@ -484,9 +506,9 @@ function openShop(s) {
     el('p', { className: 'muted', textContent: [s.address, s.phone, s.email].filter(Boolean).join(' · ') || 'Sin más datos públicos' }),
     link && el('p', {}, webLink(link)),
     el('button', { className: 'main wide', onclick: () => { setPending(s); close(); go(s, 18.6); } }, icon('map-pin'), 'Marcar su casa'),
-    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), callBtn(s), ...looks(() => s),
+    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), ...looks(() => s),
       route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } })),
-    offerBox(s), !LOCAL && s.web && webCheck(s),
+    contactBox(s), offerBox(s), !LOCAL && s.web && webCheck(s),
     el('p', { className: 'muted', textContent: 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
 }
 const setPending = s => { pending = s; $('pending').hidden = !s; $('pending').replaceChildren(...(s ? [el('span', { textContent: `Toca la casa de ${s.name.slice(0, 40)}` }), icon('x')] : [])); drawShops(); showSync(); };
@@ -545,6 +567,7 @@ function routeBox() {
     el('div', { className: 'steps', 'aria-hidden': 'true' }, ...st.map(x => el('i', { className: x.done ? 'done' : x.skip ? 'skip' : x.s === n ? 'now' : '' }))),
     n ? el('div', { className: 'next' }, el('button', { className: 'who', onclick: () => openShop(n) }, el('i', { className: `rub ${grade(n)[0]}` }, icon(rubroBy(n.rubro)?.icon || 'store')), el('span', {}, el('strong', { textContent: n.name }), el('small', { textContent: [n.address, `a ${meters(dist(from, n))}`].filter(Boolean).join(' · ') }))),
       el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(n) }), btn('skip-forward', 'Saltar', { onclick: () => { route.skip.push(n.src); setRoute(route); today(); } })),
+      contactBox(n, 'info'),
       demoOf(n) ? demoCard(n, demoOf(n)) : rubroBy(n.rubro)?.beauty && btn('presentation', 'Preparar su demo antes de llegar', { className: 'btn wide', onclick: () => demoSheet(n) }),
       el('button', { className: 'main wide', onclick: () => { setPending(n); close(); go(n, 18.6); } }, icon('map-pin'), 'Ya llegué, marcar su casa')) : el('p', { textContent: 'Terminaste tu ruta. ¡Buen trabajo!' }),
     el('details', {}, el('summary', { textContent: 'Ver todas las paradas' }), ...st.map(({ s, done, skip }, i) => shopRow(s, dist(from, s), `${i + 1}. ${done ? 'Visitado' : skip ? 'Saltado' : 'Pendiente'}${demoOf(s) ? ' · Demo lista' : ''}${s.address ? ` · ${s.address}` : ''}`))),
@@ -622,14 +645,23 @@ const colors = (value, reason, onPick) => {
 const demoOf = p => data.demos.find(d => (p.src && d.src === p.src) || (p.id && d.place_id === p.id));
 const demoUrl = d => new URL(LOCAL ? `demo.html#${demoPack(d)}` : `d/${d.id}`, document.baseURI).href;
 const logoBlob = async d => d.logo ? (await (await store('demos'))?.match(`api/demo/${d.id}/logo`))?.blob() : null;
-// Sin servidor el logo viaja dentro del enlace, muy pequeño para que el enlace no sea eterno.
+// Sin servidor el logo viaja dentro del enlace y del QR, reducido hasta que quepa.
 const links = new Map(), linkKey = d => [d.id, d.logo, d.name, d.color, d.accent, d.rubro].join(), demoLink = d => links.get(linkKey(d))?.send || demoUrl(d);
 async function prepareLink(d) {
   if (!LOCAL || !d.logo || links.has(linkKey(d))) return;
   const b = await logoBlob(d); if (!b) return; const img = await createImageBitmap(b);
-  const at = (size, q) => { const c = el('canvas', { width: size, height: size }); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, size, size); return new URL(`demo.html#${demoPack(d, c.toDataURL('image/webp', q))}`, document.baseURI).href; };
-  const small = [[96, .5], [80, .45], [72, .35], [64, .3], [56, .2], [48, .15]].map(([s, q]) => () => at(s, q)); let send; for (const f of small) { send = f(); if (send.length < 2000) break; }
-  links.set(linkKey(d), { send, open: at(200, .85) }); // en este celular se abre con el logo nítido
+  const draw = size => { const c = el('canvas', { width: size, height: size }), g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, size, size); return [c, g]; };
+  // El logo se ve en un círculo: las esquinas quedan lisas para no gastar espacio en lo que no se ve.
+  const small = (size, q) => {
+    const [c, g] = draw(size), im = g.getImageData(0, 0, size, size), px = im.data, h = (size - 1) / 2, sum = [0, 0, 0], out = []; let n = 0;
+    for (let i = 0; i < px.length; i += 4) { const far = Math.hypot(i / 4 % size - h, (i / 4 / size | 0) - h); if (far > h + .7) out.push(i); else if (far > h - 2) { n++; for (let k = 0; k < 3; k++) sum[k] += px[i + k]; } }
+    for (const i of out) for (let k = 0; k < 3; k++) px[i + k] = sum[k] / n;
+    g.putImageData(im, 0, 0); return demoCore(c.toDataURL('image/webp', q));
+  };
+  const link = hash => new URL(`demo.html#${hash}`, document.baseURI).href, base = demoDigits(d).length / 2.41;
+  const best = (max, sizes) => { for (const [s, q] of sizes) { const x = small(s, q); if (x && x.length <= max) return x; } return null; };
+  const mail = best(750, [[128, .3], [112, .3], [96, .3], [96, .15], [80, .1], [64, .05], [48, .02]]), code = best(620 - base, [[80, .2], [80, .12], [72, .08], [64, .08], [64, .04], [56, .04], [48, .04], [48, .01], [40, .01]]);
+  links.set(linkKey(d), { send: link(demoPack(d, mail && demoWebp(mail))), qr: code && [link('n'), demoDigits(d, code)], open: link(demoPack(d, draw(200)[0].toDataURL('image/webp', .85))) }); // en este celular se abre con el logo nítido
 }
 const logoView = d => {
   const box = el('span', { className: 'logo' }, demoInitials(d.name));
@@ -741,18 +773,18 @@ function demoSheet(p) {
   }
 }
 const readImage = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => { if (!i.naturalWidth) { i.width = i.height = 512; } ok(i); }; i.onerror = no; i.src = src; });
-function qr(text) {
-  const q = qrcode(0, text.length > 300 ? 'L' : 'M'); q.addData(text); q.make(); const n = q.getModuleCount(); let path = '';
+function qr(text, digits) {
+  const q = qrcode(0, digits ? 'L' : 'M'); q.addData(text); if (digits) q.addData(digits, 'Numeric'); q.make(); const n = q.getModuleCount(); let path = '';
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) path += `M${x} ${y}h1v1h-1z`;
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', `-3 -3 ${n + 6} ${n + 6}`); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'Código QR de la demo'); s.setAttribute('shape-rendering', 'crispEdges'); p.setAttribute('d', path); s.append(p); return s;
 }
 async function demoReady(p, id) {
   close(); const d = data.demos.find(x => x.id === id); if (!d) return; await prepareLink(d).catch(() => {});
-  const link = demoLink(d), wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
+  const link = demoLink(d), code = links.get(linkKey(d))?.qr, wait = !LOCAL && outbox.some(o => o.id === id), msg = pitch(p, [], link);
   sheet(d.name, demoCardStatic(d), wait && offline ? el('p', { className: 'muted', textContent: 'En tu celular ya funciona. El enlace y el QR se activan cuando tengas conexión.' }) : null,
     el('a', { className: 'main wide', href: links.get(linkKey(d))?.open || link, target: '_blank', rel: 'noopener' }, icon('presentation'), 'Abrir la demo'),
     el('div', { className: 'row' }, whatsapp(p, msg, 'Enviar por WhatsApp'), btn('share-2', 'Compartir', { onclick: () => navigator.share ? navigator.share({ title: d.name, text: msg }).catch(() => {}) : navigator.clipboard.writeText(link).then(() => toast('Enlace copiado')) }), btn('pencil', 'Cambiar', { onclick: () => demoSheet(p) })),
-    el('div', { className: 'qr' }, qr(demoUrl(d)), el('p', { textContent: 'Que lo escanee con su celular' }), LOCAL && d.logo ? el('small', { className: 'muted', textContent: 'En esta versión de prueba, el QR abre la demo sin el logo. El enlace de WhatsApp sí lo lleva.' }) : null),
+    el('div', { className: `qr${code ? ' big' : ''}` }, code ? qr(...code) : qr(demoUrl(d)), el('p', { textContent: 'Que lo escanee con su celular' }), code ? el('small', { className: 'muted', textContent: 'Sube el brillo de tu pantalla para que lo lea rápido.' }) : LOCAL && d.logo ? el('small', { className: 'muted', textContent: 'Este navegador no pudo poner el logo en el QR. Para mandarlo con logo usa Compartir desde Chrome.' }) : null),
     btn('trash-2', 'Borrar demo', { className: 'btn danger wide', onclick: async () => { if (!confirm(`¿Borrar la demo de ${d.name}? Su enlace dejará de funcionar.`)) return; mutate('DELETE', 'demos', id); const c = await store('demos'); c?.delete(`api/demo/${id}`); c?.delete(`api/demo/${id}/logo`); close(); toast('Demo borrada'); } }));
   $('sheet').classList.add('full');
 }
@@ -938,7 +970,8 @@ function openPlace(id) {
     el('p', { className: 'muted', textContent: [p.category, p.address, p.contact, p.phone, p.email].filter(Boolean).join(' · ') || 'Sin más datos' }),
     p.remind_at && el('div', { className: `back${p.remind_at <= Date.now() ? ' late' : ''}` }, el('span', { textContent: `Volver: ${fmt(p.remind_at)}` }),
       el('button', { className: 'btn', textContent: 'Ya volví', onclick: () => { mutate('PUT', 'places', id, { ...fields(data.places.find(x => x.id === id) || p), remind_at: null }); openPlace(id); } })),
-    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), callBtn(p), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
+    el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
+    contactBox({ ...p, rubro }),
     f, el('h3', { textContent: 'Historial' }),
     ...(notes.length ? notes.map(n => el('div', { className: 'note' }, el('small', {}, dot(n.status), `${n.author}, ${fmt(n.at)}`), n.text)) : [el('p', { className: 'muted', textContent: `Lo marcó ${p.created_by}, ${fmt(p.created_at)}. Todavía no hay comentarios.` })]),
     photoBox(p), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p),
