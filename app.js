@@ -61,7 +61,7 @@ const toast = (m, action, go) => {
 };
 
 /* ---------- datos y sincronización ---------- */
-let data = { boxes: [], moves: [], demos: [], ...load('data', { rev: 0, places: [], notes: [], tracks: [] }) };
+let data = { boxes: [], moves: [], demos: [], edits: [], ...load('data', { rev: 0, places: [], notes: [], tracks: [] }) };
 let outbox = load('outbox', []);
 let edits = 0, flushing = false, offline = false;
 const store = name => window.caches?.open(name).catch(() => null);
@@ -108,7 +108,7 @@ async function sync() {
       outbox.shift(); save('outbox', outbox);
     }
     const mark = edits, d = await call('GET', `api/data?rev=${data.rev}`);
-    if (!d.same && mark === edits) { data = { demos: [], ...d }; save('data', data); render(); }
+    if (!d.same && mark === edits) { data = { demos: [], edits: [], ...d }; save('data', data); render(); }
     offline = false; $('login').hidden = true; loadHouses();
   } catch (e) {
     if (e.code === 401) $('login').hidden = false; else offline = true;
@@ -159,7 +159,7 @@ const drawHouses = () => { clearTimeout(drawTimer); drawTimer = setTimeout(() =>
 }, 60); };
 
 async function fetchTile(kind, key) {
-  const url = `api/${kind}/${key}`, cache = await store('casas-3');
+  const url = `api/${kind}/${key}`, cache = await store('casas-4');
   const old = await cache?.match(url); if (old) return old.json(); // las casas ya vistas funcionan sin internet
   const r = await fetch(url); if (!r.ok) throw new Error(r.status);
   if (cache) { await cache.put(url, r.clone()).catch(() => {}); const keys = await cache.keys(); if (keys.length > 400) cache.delete(keys[0]); }
@@ -244,7 +244,20 @@ const center = shape => { const [a, b] = range(shape, 0), [c, d] = range(shape, 
 const inside = ({ lat, lng }, s) => s.reduce((r, [a, b], i) => { const [c, d] = s[(i || s.length) - 1]; return (a > lat) !== (c > lat) && lng < (d - b) * (lat - a) / (c - a) + b ? !r : r; }, false);
 const boxOf = p => p.box && data.boxes.find(b => b.id === p.box);
 const inBox = id => data.places.filter(p => p.box === id);
-const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email, more]) => { const [tipo, hace] = queEs(more?.k || '', name, rubro); return { src, name, lat, lng, rubro, phone, web, social, address, email, tipo, hace, ...(more && { more }) }; };
+const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email, more]) => { const [tipo, hace] = queEs(more?.k || '', name, rubro); return correct({ src, name, lat, lng, rubro, phone, web, social, address, email, tipo, hace, ...(more && { more }) }); };
+// Lo que corrigió el equipo se pone encima de los datos públicos. "raw" guarda los originales para poder volver a ellos.
+const EDITABLE = ['name', 'tipo', 'hace', 'rubro', 'phone', 'web', 'social', 'address'], editOf = src => src && data.edits.find(e => e.id === src);
+function correct(s) {
+  const e = editOf(s.src); if (!e && !s.raw) return s;
+  s.raw ||= Object.fromEntries(EDITABLE.map(k => [k, s[k]])); for (const k of EDITABLE) s[k] = e ? e[k] || '' : s.raw[k];
+  if (!e) delete s.raw; return s;
+}
+let corrected = '';
+function applyEdits() {
+  const now = JSON.stringify(data.edits); if (now === corrected) return; corrected = now;
+  for (const l of [...shopsAll.values(), ...[...houses.values()].map(h => h.shops || []), route?.stops || []]) l.forEach(correct);
+  if (route) save('route', route);
+}
 const highlight = (shape, color = '#1f5eff') => map.put('chosen', [poly(shape, { c: color, o: .5 })]);
 const street = p => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.lat},${p.lng}`;
 const satellite = p => `https://www.google.com/maps/@?api=1&map_action=map&center=${p.lat},${p.lng}&zoom=20&basemap=satellite`;
@@ -342,6 +355,7 @@ const segments = pts => pts.reduce((out, p, i) => { if (i && dist(at2(pts[i - 1]
 const length = pts => segments(pts).reduce((s, g) => s + g.slice(1).reduce((a, p, i) => a + dist(at2(g[i]), at2(p)), 0), 0);
 
 function render() {
+  applyEdits();
   const known = new Map(data.boxes.map(b => [b.id, b])), byBox = new Map();
   for (const p of data.places) if (p.box) byBox.set(p.box, [...(byBox.get(p.box) || []), p]);
   map.put('mark', data.boxes.flatMap(box => partsOf(box).map((shape, i) => {
@@ -472,12 +486,12 @@ async function zones(path = []) {
 
 /* ---------- prospectos: negocios de nuestros rubros que faltan visitar ---------- */
 const shopsAll = new Map();
-let pros = { on: true, rubro: 'belleza', web: '', sort: 'best', ...load('pros', {}) };
+let pros = { on: true, rubro: '', web: '', sort: 'best', ...load('pros', {}) }; if (!pros.v) Object.assign(pros, { rubro: '', v: 2 }); // el equipo visita todos los rubros
 const shopBy = id => { for (const l of shopsAll.values()) { const s = l.find(x => x.src === id); if (s) return s; } return route?.stops.find(x => x.src === id); };
 const webState = s => s.web ? ['web', 'Con web'] : s.social ? ['soc', 'Solo redes'] : ['none', 'Sin web conocida'];
 const rubroBy = key => RUBROS.find(r => r.key === key);
-// Qué tan buen prospecto es, de 0 a 75. Redes sin web vale más: está activo y le falta justo lo que vendemos.
-const fit = s => ({ soc: 40, none: 28, web: 8 })[webState(s)[0]] + (mobile(s.phone) ? 20 : s.phone ? 8 : 0) + (rubroBy(s.rubro)?.beauty ? 15 : 0);
+// Qué tan buen prospecto es, hasta 75. Redes sin web vale más: está activo y le falta justo lo que vendemos.
+const fit = s => ({ soc: 40, none: 28, web: 8 })[webState(s)[0]] + (mobile(s.phone) ? 20 : s.phone ? 8 : 0) + (rubroBy(s.rubro)?.beauty ? 15 : 0) - ({ empresa: 6, turismo: 6, otros: 12, institucion: 22 }[s.rubro] || 0);
 const grade = s => { const f = fit(s); return f >= 68 ? ['hot', 'Prioridad alta'] : f >= 45 ? ['mid', 'Prioridad media'] : ['low', 'Prioridad baja']; };
 // Junta los sectores de alrededor (unos 7 km). Lo ya descargado también funciona sin internet.
 async function loadShops() {
@@ -508,7 +522,7 @@ function drawShops() {
 }
 const shopRow = (s, d, extra) => el('button', { className: 'item', onclick: () => openShop(s) }, el('i', { className: `rub ${grade(s)[0]}` }, icon(rubroBy(s.rubro)?.icon || 'store')),
   el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: extra || [s.tipo, demoOf(s) && 'Demo lista', webState(s)[1], mobile(s.phone) ? 'con celular' : s.phone ? 'con teléfono' : '', s.address].filter(Boolean).join(' · ') })), el('small', { textContent: meters(d) }));
-const rubroSelect = (value, id) => { const opt = (value, textContent) => el('option', { value, textContent }); const r = el('select', { id, 'aria-label': 'Rubro' }, opt('belleza', 'Belleza y mascotas'), ...RUBROS.map(x => opt(x.key, x.name)), opt('', 'Todos los rubros')); r.value = value; return r; };
+const rubroSelect = (value, id) => { const opt = (value, textContent) => el('option', { value, textContent }); const r = el('select', { id, 'aria-label': 'Rubro' }, opt('', 'Todos los rubros'), opt('belleza', 'Belleza y mascotas'), ...RUBROS.map(x => opt(x.key, x.name))); r.value = value; return r; };
 $('b-pros').onclick = async () => {
   if (!tab('b-pros')) return;
   pros.on = true; save('pros', pros);
@@ -525,7 +539,7 @@ $('b-pros').onclick = async () => {
     drawShops();
   };
   r.onchange = w.onchange = () => { pros.rubro = r.value; pros.web = w.value; save('pros', pros); list(); };
-  sheet('Prospectos', el('button', { className: 'btn wide place', onclick: () => leave() && zones() }, icon('map-pin'), el('span', { textContent: $('zone-name').textContent }), icon('chevron-down')), q, el('div', { className: 'two' }, r, w), choice('Ordenar', [['best', 'Mejores primero'], ['near', 'Más cerca']], pros.sort, v => { pros.sort = v; save('pros', pros); list(); }), out);
+  sheet('Por visitar', el('button', { className: 'btn wide place', onclick: () => leave() && zones() }, icon('map-pin'), el('span', { textContent: $('zone-name').textContent }), icon('chevron-down')), q, el('div', { className: 'two' }, r, w), choice('Ordenar', [['best', 'Mejores primero'], ['near', 'Más cerca']], pros.sort, v => { pros.sort = v; save('pros', pros); list(); }), out);
   await loadShops(); if (out.isConnected) list();
 };
 
@@ -617,7 +631,8 @@ function plan(from, n, moto, rubro) {
 }
 const fitRoute = () => { setFollow(false); const b = new maplibregl.LngLatBounds(); for (const p of [route.from, ...route.stops]) b.extend([p.lng, p.lat]); map.fitBounds(b, { padding: { top: 110, left: 40, right: 70, bottom: innerWidth < 760 ? innerHeight * .5 : 60 }, maxZoom: 16.5, duration: 600 }); };
 function planner() {
-  const o = { n: 10, moto: false, rubro: 'belleza', ...load('plan', {}) }, sel = rubroSelect(o.rubro, 'plan-rubro'), where = me && dist(me, map.getCenter()) < 15000 ? 'Sale desde donde estás.' : `Sale desde el centro del mapa: ${$('zone-name').textContent}.`;
+  const o = { n: 10, moto: false, rubro: '', ...load('plan', {}) }; if (!o.v) Object.assign(o, { rubro: '', v: 2 });
+  const sel = rubroSelect(o.rubro, 'plan-rubro'), where = me && dist(me, map.getCenter()) < 15000 ? 'Sale desde donde estás.' : `Sale desde el centro del mapa: ${$('zone-name').textContent}.`;
   const b = el('button', { className: 'main wide', onclick: async () => {
     b.disabled = true; b.lastChild.textContent = 'Buscando los mejores…'; o.rubro = sel.value; save('plan', o);
     await loadShops(); const from = base(), stops = plan(from, o.n, o.moto, o.rubro);
@@ -969,7 +984,7 @@ function photoBox(p) {
 
 const dayAt = (n, h = 10) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(h, 0, 0, 0); return d.getTime(); };
 // box: el cuadro de un negocio nuevo; al editar no se pasa.
-function form(p, box) {
+function form(p, box, toAbout) {
   close(); setFollow(false);
   let status = p.status, reason = p.reason || '', photo = null, src = p.src || null;
   const own = box || boxOf(p), shape = own ? partsOf(own)[p.part] || own.shape : null;
@@ -999,6 +1014,7 @@ function form(p, box) {
   const fill = s => {
     name.value = s.name; cat.value = rubroBy(s.rubro)?.name || 'Otro'; phone.value = s.phone; email.value = s.email;
     site.value = toLink(s.web || s.social) || ''; address.value = s.address; src = s.src; dirty = true;
+    const e = editOf(s.src); if (e) about.value = [e.tipo, e.hace].filter(Boolean).join('. ').slice(0, 200);
   };
   const when = choice('Volver', [[0, 'No'], [1, 'Mañana'], [3, 'En 3 días'], [7, 'En 1 semana'], ['x', 'Otra fecha']], p.remind_at ? 'x' : 0, v => { rem.hidden = v !== 'x'; rem.value = v === 0 ? '' : v === 'x' ? rem.value || toLocal(dayAt(1)) : toLocal(dayAt(v)); dirty = true; });
   rem.hidden = !p.remind_at;
@@ -1041,6 +1057,7 @@ function form(p, box) {
   };
   if (box && pending) { fill(pending); ideas.replaceChildren(); dirty = false; }
   sheet(box ? 'Marcar este local' : 'Editar local', f);
+  if (toAbout) { about.scrollIntoView({ block: 'center' }); about.focus(); }
 }
 // La app cortó un cuadro grande: se puede cambiar o volver a unir antes de marcar.
 const cutNote = box => box?.parts > 1 && !inBox(box.id).length && el('div', { className: 'cutnote' }, el('p', { textContent: `Este cuadro grande está cortado en ${box.parts} casas.` }), el('div', { className: 'row' },
@@ -1083,10 +1100,31 @@ function webCheck(s) {
 // Qué es y qué hace: lo que anotó el equipo, lo que dice su propia web y el tipo que traen los datos públicos.
 function aboutBox(p) {
   const shop = p.created_by ? p.src && shopBy(p.src) : p, web = [p.web, p.website, shop?.web].find(u => u && webNotes[u]?.about), said = (web && webNotes[web].about) || p.scan?.about || '';
-  const [tipo, hace] = shop ? [shop.tipo, shop.hace] : p.created_by ? queEs('', p.name, p.rubro) : ['', ''], own = p.about || '';
-  return el('div', { className: 'about' }, tipo ? el('strong', { textContent: tipo }) : !own && !said ? el('strong', { textContent: 'No sabemos qué hace' }) : null, own ? el('p', { textContent: own }) : hace && el('p', { textContent: hace }),
+  const e = editOf(p.src), [tipo, hace] = shop ? [shop.tipo, shop.hace] : e ? [e.tipo, e.hace] : p.created_by ? queEs('', p.name, p.rubro) : ['', ''], own = p.about || '';
+  const fix = el('button', { className: 'btn fix', onclick: () => { if (!leave()) return; if (!p.created_by) return correctForm(p); form(current(p), null, true); } }, icon('pencil'), tipo || own ? 'Corregir' : 'Escribir qué es');
+  return el('div', { className: 'about' }, el('div', { className: 'head' }, el('strong', { textContent: own || tipo || 'No sabemos qué hace' }), fix), !own && hace && el('p', { textContent: hace }),
     said && said !== own ? el('p', {}, el('span', { className: 'muted', textContent: 'Su web dice: ' }), said) : null,
-    !tipo && !own && !said ? el('p', { textContent: 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null);
+    !tipo && !own && !said ? el('p', { textContent: 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null,
+    e && !own ? el('p', { className: 'muted', textContent: `Corregido por ${e.author}, ${fmt(e.at)}` }) : null);
+}
+// Corrige un negocio público sin marcarlo como visitado.
+function correctForm(s) {
+  close(); setFollow(false); showPoint(s, 17);
+  const input = (value, maxLength, placeholder = '', props = {}) => el('input', { value: value || '', maxLength, placeholder, ...props });
+  const tipo = input(s.tipo, 80, 'Ej. Funeraria de mascotas'), hace = el('textarea', { maxLength: 200, value: /^(Lo deducimos|El dato no dice)/.test(s.hace) ? '' : s.hace || '', placeholder: 'Ej. Crema mascotas y entrega las cenizas' }), name = input(s.name, 120);
+  const rubro = el('select', {}, ...RUBROS.map(x => el('option', { value: x.key, textContent: x.name }))); rubro.value = s.rubro || 'otros';
+  const phone = input(s.phone, 40, 'Ej. 987 654 321', { type: 'tel' }), web = input(s.web, 500, 'mitienda.com', { inputMode: 'url', autocapitalize: 'none' }), social = input(s.social, 500, 'Su Facebook, Instagram o TikTok', { inputMode: 'url', autocapitalize: 'none' }), address = input(s.address, 160, 'Ej. San José 245');
+  const f = el('form', { noValidate: true }, field('Qué es', tipo), field('Qué hace', hace), field('Rubro', rubro), field('Nombre', name), field('Teléfono o celular', phone), field('Página web', web), field('Red social', social), field('Dirección', address),
+    editOf(s.src) && btn('history', 'Volver a los datos públicos', { type: 'button', className: 'btn wide', onclick: () => { if (!confirm('¿Quitar la corrección y volver a los datos públicos?')) return; dirty = false; mutate('DELETE', 'edits', s.src); openShop(shopBy(s.src) || s); toast('Volvieron los datos públicos'); } }),
+    el('div', { className: 'save' }, el('button', { className: 'main wide', textContent: 'Guardar corrección' })));
+  f.onsubmit = e => {
+    e.preventDefault();
+    if (!name.value.trim()) { toast('Escribe el nombre del negocio.'); return name.focus(); }
+    const w = toLink(web.value), n = toLink(social.value); if (w === null || n === null) { toast('Ese enlace no parece una dirección válida.'); return (w === null ? web : social).focus(); }
+    dirty = false; mutate('PUT', 'edits', s.src, { name: name.value.trim(), tipo: tipo.value.trim(), hace: hace.value.trim(), rubro: rubro.value, phone: phone.value.trim(), web: w, social: n, address: address.value.trim(), lat: s.lat, lng: s.lng, author: data.user, at: Date.now() });
+    openShop(shopBy(s.src) || correct(s)); toast(LOCAL ? 'Corrección guardada en este celular' : 'Corregido para todo el equipo');
+  };
+  sheet('Corregir datos', f); tipo.focus({ preventScroll: true });
 }
 // p puede ser un negocio público o un local ya visitado. Lo que falta sale como lista de preguntas.
 function factsBox(p) {
@@ -1214,7 +1252,7 @@ function week(n) {
 }
 // Copia de los datos en un archivo, con fotos y logos. Sirve para pasar lo de la versión de prueba al servidor.
 async function backup() {
-  const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, images: {} }, c = await store('fotos'), k = await store('demos');
+  const out = { app: 'mapa-visitas', at: Date.now(), places: data.places, notes: data.notes, boxes: data.boxes, tracks: data.tracks, demos: data.demos, edits: data.edits, images: {} }, c = await store('fotos'), k = await store('demos');
   const read = b => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
   for (const p of data.places.filter(p => p.photo)) { const b = await (await c?.match(`local/${p.id}`) || await fetch(`api/photos/${p.id}`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[p.id] = await read(b); }
   for (const d of data.demos.filter(d => d.logo)) { const b = await (await k?.match(`api/demo/${d.id}/logo`) || await fetch(`api/demo/${d.id}/logo`).then(r => r.ok ? r : null, () => null))?.blob(); if (b) out.images[d.id] = await read(b); }
@@ -1230,32 +1268,57 @@ async function restore(file) {
     for (const n of b.notes) mutate('PUT', 'notes', n.id, { place_id: n.place_id, text: n.text, status: n.status, at: n.at });
     for (const t of b.tracks) mutate('PUT', 'tracks', t.id, { at: t.at, points: t.points });
     for (const { id, ...d } of b.demos) { const i = image(id); if (i) { await (await store('demos'))?.put(`api/demo/${id}/logo`, new Response(i)); await stash(id, i); } mutate('PUT', 'demos', id, d); if (i) sendImage(id, `api/logos/${id}`); }
+    for (const { id, ...e } of b.edits || []) mutate('PUT', 'edits', id, e);
     toast(`Listo: ${b.places.length} locales cargados`);
   } catch { toast('Ese archivo no es una copia del mapa de visitas.'); }
 }
-$('b-team').onclick = () => { if (tab('b-team')) team(0); };
 function team(n) {
-  close(); active('b-team');
+  close(); active('b-mas');
   const w = week(n), d = t => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short' }), top = Math.max(1, ...w.days), names = ['L', 'M', 'M', 'J', 'V', 'S', 'D'], long = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
   const table = (first, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...[first, 'Visitas', 'Interés', 'Ventas'].map(t => el('th', { textContent: t, scope: 'col' })))),
     el('tbody', {}, ...rows.map(([k, r]) => el('tr', {}, el('th', { textContent: k, scope: 'row' }), ...[r.visits, r.yellow, r.green].map(v => el('td', { textContent: v }))))));
   const km = data.tracks.filter(t => t.at >= w.from && t.at < w.to).reduce((s, t) => s + length(t.points), 0), most = w.why[0]?.[1] || 1;
-  sheet('Equipo',
+  sheet('Resultados del equipo', backBtn(),
     el('div', { className: 'weeks' }, el('button', { 'aria-label': 'Semana anterior', onclick: () => team(n - 1) }, icon('chevron-left')), el('strong', { textContent: n === 0 ? 'Esta semana' : n === -1 ? 'Semana pasada' : `${d(w.from)} al ${d(w.to - 1)}` }), el('button', { 'aria-label': 'Semana siguiente', disabled: n === 0, onclick: () => team(n + 1) }, icon('chevron-right'))),
     ...(w.total ? [table('Vendedor', w.people), w.cities.length > 1 ? table('Ciudad', w.cities) : null,
       el('h3', { textContent: 'Visitas por día' }),
       el('div', { className: 'days', role: 'img', 'aria-label': w.days.map((v, i) => `${long[i]} ${v}`).join(', ') }, ...w.days.map((v, i) => el('div', { title: `${long[i]}: ${v}` }, el('small', { textContent: v || '' }), el('i', { style: `height:${v / top * 74}px` }), el('span', { textContent: names[i] })))),
       ...(w.why.length ? [el('h3', { textContent: 'Por qué dijeron que no' }), ...w.why.map(([k, v]) => el('div', { className: 'why-row' }, el('span', { textContent: k }), el('b', { textContent: v }), el('i', { style: `width:${v / most * 100}%` })))] : []),
-      km > 0 && el('p', { className: 'muted', textContent: `Recorrido con GPS: ${meters(km)}` })] : [el('p', { className: 'muted', textContent: 'Todavía no hay visitas en esta semana.' })]),
+      km > 0 && el('p', { className: 'muted', textContent: `Recorrido con GPS: ${meters(km)}` })] : [el('p', { className: 'muted', textContent: 'Todavía no hay visitas en esta semana.' })]));
+}
+
+/* ---------- más: todo lo que no es de cada visita ---------- */
+$('b-mas').onclick = () => { if (tab('b-mas')) menu(); };
+const backBtn = () => el('button', { className: 'btn return', onclick: menu }, icon('chevron-left'), 'Volver al menú');
+function menu() {
+  close(); active('b-mas');
+  const row = (ic, title, sub, onclick) => el('button', { className: 'item', onclick }, el('i', { className: 'rub low' }, icon(ic)), el('span', {}, el('strong', { textContent: title }), el('small', { textContent: sub })), icon('chevron-right'));
+  const w = week(0), many = (n, one, more, none) => n ? `${n} ${n === 1 ? one : more}` : none;
+  sheet('Más',
+    row('map-pin', 'Cambiar de lugar', `Ahora: ${$('zone-name').textContent}`, () => zones()),
+    row('users', 'Resultados del equipo', many(w.total, 'visita esta semana', 'visitas esta semana', 'Sin visitas esta semana'), () => team(0)),
+    row('presentation', 'Demos preparadas', many(data.demos.length, 'demo', 'demos', 'Todavía ninguna'), allDemos),
+    row('pencil', 'Negocios corregidos', many(data.edits.length, 'corrección', 'correcciones', 'Todavía ninguno'), allEdits),
+    row('layers', 'Qué se ve en el mapa', 'Negocios, recorridos y modo calle', () => $('b-layers').click()),
+    row('route', track ? 'Detener recorrido' : 'Grabar recorrido', track ? 'Está grabando por dónde pasas' : 'Guarda con GPS por dónde pasas', () => { close(); $('b-track').click(); }),
     el('h3', { textContent: 'Datos y sesión' }), LOCAL && el('p', { className: 'muted', textContent: 'Versión de prueba: tus visitas se guardan solo en este celular y nadie más las ve. Guarda una copia para pasarlas al sistema definitivo.' }),
     el('div', { className: 'row' }, btn('download', 'Guardar copia', { onclick: backup }), !LOCAL && el('label', { className: 'btn' }, icon('clipboard-paste'), 'Cargar copia', el('input', { type: 'file', accept: '.json,application/json', className: 'file', onchange: e => e.target.files[0] && restore(e.target.files[0]) })),
       !LOCAL && btn('download', 'Todo en Excel', { href: 'api/export.csv', target: '_self', download: 'visitas.csv' }), !LOCAL && btn('download', 'Solo interesados', { href: 'api/export.csv?solo=interesados', target: '_self', download: 'interesados.csv' }),
-      LOCAL && data.places.some(p => p.id.startsWith('ejemplo-')) && btn('trash-2', 'Quitar ejemplos', { onclick: () => { for (const p of data.places.filter(p => p.id.startsWith('ejemplo-'))) { mutate('DELETE', 'places', p.id); if (p.box && !inBox(p.box).length) mutate('DELETE', 'boxes', p.box); } team(0); toast('Listo, solo quedan tus visitas'); } }),
+      LOCAL && data.places.some(p => p.id.startsWith('ejemplo-')) && btn('trash-2', 'Quitar ejemplos', { onclick: () => { for (const p of data.places.filter(p => p.id.startsWith('ejemplo-'))) { mutate('DELETE', 'places', p.id); if (p.box && !inBox(p.box).length) mutate('DELETE', 'boxes', p.box); } menu(); toast('Listo, solo quedan tus visitas'); } }),
       btn('log-out', `Salir (${data.user || ''})`, { onclick: async () => {
         if (LOCAL && !confirm('Al salir se borran las visitas de este celular. ¿Ya guardaste una copia?')) return;
         if (outbox.length || track) return toast('Primero detén el recorrido y espera a que se envíen los cambios.');
         try { const s = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription(); await s?.unsubscribe(); await call('POST', 'api/logout'); localStorage.clear(); location.reload(); } catch { toast('No hay conexión. Inténtalo de nuevo.'); }
       } })));
+}
+function allDemos() {
+  close(); active('b-mas'); const rows = [...data.demos].sort((a, b) => b.at - a.at);
+  sheet('Demos preparadas', backBtn(), ...(rows.length ? rows.slice(0, 100).map(d => { const b = el('button', { className: 'who demo-card', onclick: () => openDemoOf(d) }, logoView(d), el('span', {}, el('strong', { textContent: d.name }), el('small', { textContent: [rubroBy(d.rubro)?.name, d.views ? `la vieron ${d.views === 1 ? '1 vez' : `${d.views} veces`}` : ''].filter(Boolean).join(' · ') })), icon('chevron-right')); paintDemo(b, d); return b; }) : [el('p', { className: 'muted', textContent: 'Abre un negocio de belleza o mascotas y toca "Preparar su demo".' })]));
+}
+function allEdits() {
+  close(); active('b-mas'); const rows = [...data.edits].sort((a, b) => b.at - a.at);
+  sheet('Negocios corregidos', backBtn(), ...(rows.length ? rows.map(e => el('button', { className: 'item', onclick: () => openShop(shopBy(e.id) || { ...e, src: e.id, email: '' }) }, el('i', { className: 'rub low' }, icon(rubroBy(e.rubro)?.icon || 'store')),
+    el('span', {}, el('strong', { textContent: e.name }), el('small', { textContent: [e.tipo, `${e.author}, ${fmt(e.at)}`].filter(Boolean).join(' · ') })), icon('chevron-right'))) : [el('p', { className: 'muted', textContent: 'Cuando la descripción de un negocio esté mal, abre su ficha y toca "Corregir".' })]));
 }
 
 $('b-add').onclick = async () => {

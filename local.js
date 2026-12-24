@@ -33,7 +33,7 @@ globalThis.ELEKA_LOCAL = true;
     const m = /^(houses|shops)\/(\d+)\/(\d+)$/.exec(path); if (m) return json(await ask(m[1], +m[2], +m[3]));
     if (path === 'data') {
       if (q.get('rev') === '1' && !examples) return json({ same: true });
-      const old = stored() || {}, all = { places: [], boxes: [], notes: [], moves: [], tracks: [], demos: [], ...old, rev: 1, user };
+      const old = stored() || {}, all = { places: [], boxes: [], notes: [], moves: [], tracks: [], demos: [], edits: [], ...old, rev: 1, user };
       if (examples) { for (const k in examples) all[k] = [...examples[k], ...all[k].filter(x => !examples[k].some(e => e.id && e.id === x.id))]; examples = null; }
       return json(all);
     }

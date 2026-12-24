@@ -3,6 +3,7 @@
 // Aquí no van precios: cuando estén definidos, se agregan en un solo lugar.
 {
   const reservas = 'Web propia con reservas en línea y agenda en el celular', d = s => `https://service.eleka.me/demos/${s}`, m = (s, p = '') => `https://demo-${s}.eleka.me/${p}`;
+  const aMedida = 'Web propia y sistema a medida', medida = 'https://service.eleka.me/servicios/sistemas-web-a-medida/';
   globalThis.RUBROS = [
     // [clave, ícono, nombre, tipo en los datos, palabras en el nombre, qué ofrecer, demo]
     // Los de reservas tienen además demo personalizada con el logo del negocio (ver demos.js).
@@ -36,15 +37,24 @@
     ['contador', 'calculator', 'Contador', /accountant|bookkeep|tax_service/, /\bcontable\b|\bcontadores?\b/, 'ContaAlDía: vencimientos y pendientes de sus clientes', m('contaaldia')],
     ['eventos', 'ticket', 'Eventos y locales', /event_planning|music_venue|dance_club|theatre_venue|karaoke/, /discoteca|\beventos\b|producciones/, 'Boletera: venta de entradas y control de ingreso con QR', m('boletera', 'nocturna-producciones')],
     ['tienda', 'store', 'Tienda', /store$|shop$|market$|grocery|pharmacy/, /bodega|minimarket|ferreteria|botica|farmacia/, 'CajaLista: ventas, caja e inventario', m('cajalista')],
+    // Rubros generales: aún sin sistema propio, pero también se visitan.
+    ['turismo', 'plane', 'Viajes y turismo', /^(travel|tour_operator|sightseeing|holiday_rental|service_apartment|car_rental)/, /\btours?\b|\bviajes\b|turismo/, aMedida, medida],
+    ['empresa', 'briefcase-business', 'Oficina o servicio', /attorney|legal|law$|notary|real_estate|home_developer|advertis|marketing|printing|sign_making|graphic|architect|engineer|interior_design|consulting|insurance|financ|bank|credit_union|software|information_technology|web_designer|telecom|internet_service|employment_agency|corporate_or_business|building_or_construction|contractor|photography|media|security|professional_service/, /abogad|inmobiliaria|imprenta|constructora|consultor(a|es|ia)\b|\bnotaria\b/, aMedida, medida],
+    ['institucion', 'landmark', 'Institución', /worship|religious|government|town_hall|courthouse|police|fire_station|community|non_governmental|charity|association|political|labor_union|embassy|college_university|campus|library|museum|cultural_center|post_office|military|public_utility/, /iglesia|parroquia|municipalidad|\bong\b/, aMedida, medida],
+    ['otros', 'building-2', 'Otros negocios', /^$/, /(?!)/, aMedida, medida],
   ].map(([key, icon, name, kind, words, offer, demo]) => ({ key, icon, name, kind, words, offer, demo, beauty: offer === reservas }));
   globalThis.plainText = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   // Primero el tipo oficial; el nombre solo decide cuando el tipo no dice nada útil.
-  const loose = new Set(['tienda', 'consultorio', 'salon', 'eventos', 'distribuidora', 'hospital']);
+  const PLACE = /^(national_park|dog_park|skate_park|park|beach|lake|river|mountain|bridge|hiking_trail|nature_reserve|playground|public_plaza|historic_site|monument|geographic_entities|atm)$/; // aquí no hay a quién venderle
+  const loose = new Set(['turismo', 'empresa', 'institucion', 'otros', 'tienda', 'consultorio', 'salon', 'eventos', 'distribuidora', 'hospital']);
+  // "Huellas Eternas", "Arcoíris de mascotas": el tipo solo dice mascotas, pero el nombre apunta a una funeraria.
+  const memorial = globalThis.memorialDeMascotas = (kind, n) => /etern|arco ?iris|angelit|ultimo adios/.test(n) && (kind === 'animal_or_pet_service' || /mascota|\bpets?\b/.test(n)) && !/veterin|groom|\bspa\b|shop/.test(n);
   globalThis.rubroOf = (kind, name) => {
     const n = plainText(name); if (/funerari|cremator|cremaci|velator/.test(n)) return 'funeraria'; // aunque venga como mascotas
-    if (/cementerio|camposanto/.test(n)) return '';
+    if (memorial(kind, n)) return 'funeraria';
+    if (/cementerio|camposanto/.test(n)) return 'otros';
     if (/mascota|\bpets?\b|canin[oa]|\bperr/.test(n) && /\bspa\b|groom|peluquer|estetica|barber/.test(n)) return 'mascotas';
     const a = RUBROS.find(r => r.kind.test(kind)), car = /automotr|\b(auto|car|cars|autos)\b/.test(n), b = RUBROS.find(r => r.words.test(n) && (!car || r.key === 'taller'));
-    return (a && !loose.has(a.key) ? a : b || a)?.key || '';
+    return (a && !loose.has(a.key) ? a : b || a)?.key || (PLACE.test(kind) ? '' : 'otros');
   };
 }

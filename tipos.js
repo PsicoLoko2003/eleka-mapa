@@ -304,6 +304,7 @@ beach,lake,river,mountain,hiking_trail:Lugar natural`);
   // Casos que el tipo público confunde y el nombre aclara. Gana el primero que coincide.
   const PET = /mascota|\bpets?\b|veterin|canin[oa]|\bperr|\bcan(es)?\b/, SAY = [
     [n => /funerari|cremator|cremaci|cementerio|velator|camposanto/.test(n) && (PET.test(n) || /huellitas|peludo/.test(n)), 'Funeraria de mascotas', 'Crema o entierra mascotas y acompaña a la familia. No es veterinaria.'],
+    [(n, kind) => memorialDeMascotas(kind, n), 'Funeraria de mascotas', 'Lo deducimos por su nombre: confírmalo y corrígelo si no es así.'],
     [n => /funerari|cremator|cremaci|velator/.test(n), 'Funeraria', 'Organiza velorios, entierros o cremaciones.'],
     [n => /cementerio|camposanto/.test(n), 'Cementerio', ''],
     [n => /veterinar/.test(n), 'Veterinaria', 'Consultas, vacunas y cirugías para mascotas.'],
@@ -320,7 +321,7 @@ beach,lake,river,mountain,hiking_trail:Lugar natural`);
   globalThis.tipoConocido = k => !!T[k];
   // Devuelve [qué es, qué hace]; vacío si los datos no lo dicen.
   globalThis.queEs = (kind, name, rubro) => {
-    const n = plain(name), hit = SAY.find(s => s[0](n)); if (hit) return [hit[1], hit[2]];
+    const n = plain(name), hit = SAY.find(s => s[0](n, kind)); if (hit) return [hit[1], hit[2]];
     const beauty = /^(barber|beauty_salon|hair_salon|nail_salon|spa|day_spa|skin_care\w*|makeup_artist|massage\w*|tattoo\w*|personal_or_beauty_service)$/.test(kind);
     if (beauty && SELLS.test(n)) return ['Venta de productos de belleza', 'Vende insumos o equipos; quizá no atiende citas.'];
     if (beauty && TEACH.test(n)) return ['Escuela de belleza', 'Enseña el oficio; quizá también atiende.'];

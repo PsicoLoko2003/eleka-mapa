@@ -169,3 +169,5 @@ a.main{text-decoration:none}.offer .main+.row,.offer .demo-card+.row{margin-top:
 .crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;margin-top:6px}.crumbs button{color:var(--blue);text-decoration:underline;text-underline-offset:3px;padding:0}
 #s-body .place-row{grid-template-columns:1fr auto;min-height:56px}
 .place+input,#s-body>input[type=search]+.two{margin-top:10px}
+.about .head{flex-wrap:nowrap;align-items:flex-start;gap:12px}.about .head strong{overflow-wrap:anywhere}.fix{flex:none;min-height:44px;padding:0 12px;font-size:14px}.return{margin-bottom:8px}
+#b-add .ic{padding:7px 20px;border-radius:16px;margin-top:-4px}
