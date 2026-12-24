@@ -16,6 +16,7 @@
     spa: ['¿Sus clientes pueden separar hora de noche, cuando ya cerró?', citas, verCitas],
     salon: ['¿Cómo reparten las citas entre las estilistas?', citas, verCitas],
     mascotas: ['¿Cómo sabe a qué hora llega cada mascota y qué servicio le toca?', citas, verCitas],
+    funeraria: ['Buenos días. Hacemos páginas web para negocios como el suyo. ¿Con quién puedo hablar un momento?', ['¿Cómo los encuentra una familia que los necesita de noche?', '¿Quién responde los mensajes fuera de hora?', '¿Tiene sus servicios y planes publicados?'], 'Entra con tacto: si hay una familia dentro, vuelve en otro momento. Muestra una web sobria, con sus servicios y su WhatsApp.'],
     dentista: ['¿Dónde guarda la historia y el presupuesto de cada paciente?', ['¿Usa algún sistema para las citas?', '¿Cómo lleva los pagos por partes?', '¿Cuántos doctores atienden?'], 'Abre la demo de Dentiko y enséñale el odontograma y el presupuesto de un paciente.'],
     hotel: ['¿Cómo sabe ahora mismo qué habitaciones están libres y cuáles falta limpiar?', ['¿Recibe reservas por Booking, por WhatsApp o en persona?', '¿Cómo lleva la cuenta de cada huésped?', '¿Cuántas habitaciones tiene?'], 'Abre la demo y enséñale el cuadro de habitaciones y una reserva.'],
     hospital: ['Vengo de ELEKA, hacemos sistemas a medida. ¿Con quién puedo hablar de sistemas o de atención al paciente?', ['¿Qué trámite les quita más tiempo?', '¿Qué sistema usan hoy?', '¿Quién decide las compras de sistemas?'], 'Aquí no se vende en la puerta: consigue el nombre, el cargo y el correo de quien decide.'],

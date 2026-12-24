@@ -159,7 +159,7 @@ const drawHouses = () => { clearTimeout(drawTimer); drawTimer = setTimeout(() =>
 }, 60); };
 
 async function fetchTile(kind, key) {
-  const url = `api/${kind}/${key}`, cache = await store('casas-2');
+  const url = `api/${kind}/${key}`, cache = await store('casas-3');
   const old = await cache?.match(url); if (old) return old.json(); // las casas ya vistas funcionan sin internet
   const r = await fetch(url); if (!r.ok) throw new Error(r.status);
   if (cache) { await cache.put(url, r.clone()).catch(() => {}); const keys = await cache.keys(); if (keys.length > 400) cache.delete(keys[0]); }
@@ -244,7 +244,7 @@ const center = shape => { const [a, b] = range(shape, 0), [c, d] = range(shape, 
 const inside = ({ lat, lng }, s) => s.reduce((r, [a, b], i) => { const [c, d] = s[(i || s.length) - 1]; return (a > lat) !== (c > lat) && lng < (d - b) * (lat - a) / (c - a) + b ? !r : r; }, false);
 const boxOf = p => p.box && data.boxes.find(b => b.id === p.box);
 const inBox = id => data.places.filter(p => p.box === id);
-const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email, more]) => ({ src, name, lat, lng, rubro, phone, web, social, address, email, ...(more && { more }) });
+const toShop = ([src, name, lat, lng, rubro, phone, web, social, address, email, more]) => { const [tipo, hace] = queEs(more?.k || '', name, rubro); return { src, name, lat, lng, rubro, phone, web, social, address, email, tipo, hace, ...(more && { more }) }; };
 const highlight = (shape, color = '#1f5eff') => map.put('chosen', [poly(shape, { c: color, o: .5 })]);
 const street = p => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p.lat},${p.lng}`;
 const satellite = p => `https://www.google.com/maps/@?api=1&map_action=map&center=${p.lat},${p.lng}&zoom=20&basemap=satellite`;
@@ -288,7 +288,8 @@ map.on('moveend', () => {
   loadHouses(); showZone(); if (z > 12) refreshShops();
 });
 map.on('idle', () => showSync());
-const showZone = () => { const [city, name] = cityOf(map.getCenter()); $('zone-name').textContent = map.getZoom() < 9.5 || !name ? 'Elegir zona' : map.getZoom() < 12 ? city : name; };
+let recent = load('lugares', []); // últimos lugares elegidos
+const showZone = () => { let [city, name] = cityOf(map.getCenter()); const last = recent[0]; if (last && dist(last, map.getCenter()) < 1500) name = last.name; $('zone-name').textContent = map.getZoom() < 9.5 || !name ? 'Elegir zona' : map.getZoom() < 12 ? city : name; };
 
 function choose(box, part) {
   const here = inBox(box.id).filter(p => p.part === part);
@@ -433,16 +434,40 @@ $('b-layers').onclick = () => {
 };
 $('zone').append(icon('chevron-down'));
 $('zone').onclick = () => { if (leave()) zones(); };
-function zones() {
+// Departamento, provincia, distrito y barrio. lugares.json: [[departamento, [[provincia, [[distrito, lat, lng, [[barrio, lat, lng], …]]]]]]]
+let placesJob = null;
+const loadPlaces = () => placesJob ||= fetch('lugares.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).catch(e => { placesJob = null; throw e; });
+const flyTo = (name, lat, lng, z, trail) => {
+  recent = [{ name, lat, lng, z, trail }, ...recent.filter(r => r.name !== name || r.trail !== trail)].slice(0, 6); save('lugares', recent);
+  close(); setFollow(false); map.jumpTo({ center: [lng, lat], zoom: z }); $('zone-name').textContent = name; refreshShops();
+};
+async function zones(path = []) {
   close();
-  const fly = (lat, lng, z = 14.5) => { close(); setFollow(false); map.jumpTo({ center: [lng, lat], zoom: z }); };
-  const q = el('input', { type: 'search', placeholder: 'Buscar distrito o ciudad', 'aria-label': 'Buscar distrito o ciudad' }), out = el('div');
-  const list = () => out.replaceChildren(...['Lima', 'Chiclayo', 'Norte', 'Centro', 'Sur', 'Selva'].flatMap(c => {
-    const rows = ZONAS.filter(z => (z[4] || z[0]) === c && plain(z[1]).includes(plain(q.value)));
-    return rows.length ? [el('h3', { textContent: c }), el('div', { className: 'chips' }, ...rows.map(([, name, lat, lng]) => chip(name, false, () => fly(lat, lng))))] : [];
-  }));
-  q.oninput = list; list();
-  sheet('¿Dónde vas a trabajar?', btn('locate-fixed', 'Cerca de mí', { className: 'btn wide', onclick: () => { close(); $('gps').click(); } }), q, out);
+  const q = el('input', { type: 'search', placeholder: 'Buscar distrito, provincia o barrio', 'aria-label': 'Buscar lugar' }), out = el('div', {}, el('p', { className: 'muted', textContent: 'Cargando lugares…' }));
+  sheet('¿Dónde vas a trabajar?', q, out);
+  let all; try { all = await loadPlaces(); } catch { return out.replaceChildren(el('p', { textContent: 'No se pudo cargar la lista de lugares. Revisa tu conexión.' }), btn('search', 'Reintentar', { onclick: () => zones(path) })); }
+  const row = (name, sub, onclick, more = true) => el('button', { className: 'item place-row', onclick }, el('span', {}, el('strong', { textContent: name }), sub && el('small', { textContent: sub })), more ? icon('chevron-right') : icon('map-pin'));
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`, top = () => { $('s-body').scrollTop = 0; };
+  const go = p => { path = p; q.value = ''; show(); top(); };
+  const crumbs = () => el('div', { className: 'crumbs' }, ...['Perú', ...path].flatMap((n, i, l) => [...(i ? [el('span', { textContent: '›', ariaHidden: 'true' })] : []), i === l.length - 1 ? el('b', { textContent: n }) : el('button', { textContent: n, onclick: () => go(path.slice(0, i)) })]));
+  const show = () => {
+    if (plain(q.value).trim()) return find();
+    const [dn, pn, tn] = path, d = all.find(x => x[0] === dn), p = d?.[1].find(x => x[0] === pn), t = p?.[1].find(x => x[0] === tn);
+    if (t) return out.replaceChildren(crumbs(), el('button', { className: 'main wide', onclick: () => flyTo(t[0], t[1], t[2], 14.5, `${pn}, ${dn}`) }, icon('map-pin'), `Ir a todo ${t[0]}`), el('h3', { textContent: 'Barrios y urbanizaciones' }), ...t[3].map(b => row(b[0], '', () => flyTo(b[0], b[1], b[2], 16.3, `${t[0]}, ${pn}`), false)));
+    if (p) return out.replaceChildren(crumbs(), el('h3', { textContent: 'Elige el distrito' }), ...p[1].map(t => row(t[0], t[3] ? count(t[3].length, 'barrio', 'barrios') : '', () => t[3] ? go([dn, pn, t[0]]) : flyTo(t[0], t[1], t[2], 14.5, `${pn}, ${dn}`), !!t[3])));
+    if (d) return out.replaceChildren(crumbs(), el('h3', { textContent: 'Elige la provincia' }), ...d[1].map(p => row(p[0], count(p[1].length, 'distrito', 'distritos'), () => go([dn, p[0]]))));
+    out.replaceChildren(btn('locate-fixed', 'Cerca de mí', { className: 'btn wide', onclick: () => { close(); $('gps').click(); } }),
+      ...(recent.length ? [el('h3', { textContent: 'Últimos lugares' }), el('div', { className: 'chips' }, ...recent.map(r => chip(r.name, false, () => flyTo(r.name, r.lat, r.lng, r.z, r.trail))))] : []),
+      el('h3', { textContent: 'Elige el departamento' }), ...all.map(d => row(d[0], count(d[1].length, 'provincia', 'provincias'), () => d[1].length === 1 ? go([d[0], d[1][0][0]]) : go([d[0]]))));
+  };
+  // La búsqueda mira los cuatro niveles; primero lo que empieza igual.
+  const find = () => {
+    const w = plain(q.value).trim(), hits = [], from = map.getCenter(), add = (level, name, sub, act, more, lat, lng) => { const n = plain(name), at = n.indexOf(w); if (at >= 0) hits.push([(n === w ? 0 : at === 0 ? 1 : / $|\(/.test(n[at - 1] || '') ? 2 : 3) * 10 + level, name, sub, act, more, dist(from, { lat, lng })]); };
+    for (const [dn, ps] of all) { add(2, dn, 'Departamento', () => go([dn]), true, ps[0][1][0][1], ps[0][1][0][2]); for (const [pn, ds] of ps) { add(1, pn, `Provincia de ${dn}`, () => go([dn, pn]), true, ds[0][1], ds[0][2]); for (const t of ds) { add(0, t[0], `Distrito de ${pn}, ${dn}`, () => flyTo(t[0], t[1], t[2], 14.5, `${pn}, ${dn}`), false, t[1], t[2]); for (const b of t[3] || []) add(3, b[0], `Barrio en ${t[0]}, ${pn}`, () => flyTo(b[0], b[1], b[2], 16.3, `${t[0]}, ${pn}`), false, b[1], b[2]); } } }
+    hits.sort((a, b) => a[0] - b[0] || a[5] - b[5]); // a igual parecido, primero lo que queda cerca
+    out.replaceChildren(...(hits.length ? hits.slice(0, 40).map(h => row(h[1], h[2], h[3], h[4])) : [el('p', { className: 'muted', textContent: 'No encontré ese lugar. Prueba con el distrito.' })]));
+  };
+  q.oninput = show; show();
 }
 
 /* ---------- prospectos: negocios de nuestros rubros que faltan visitar ---------- */
@@ -482,7 +507,7 @@ function drawShops() {
   map.put('shops', pros.on ? prospects().rows.map(([, s]) => spot(s, { id: s.src, r: s.rubro, hot: grade(s)[0] === 'hot', n: s.name, o: -fit(s) })) : []);
 }
 const shopRow = (s, d, extra) => el('button', { className: 'item', onclick: () => openShop(s) }, el('i', { className: `rub ${grade(s)[0]}` }, icon(rubroBy(s.rubro)?.icon || 'store')),
-  el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: extra || [demoOf(s) && 'Demo lista', webState(s)[1], mobile(s.phone) ? 'con celular' : s.phone ? 'con teléfono' : '', s.address].filter(Boolean).join(' · ') })), el('small', { textContent: meters(d) }));
+  el('span', {}, el('strong', { textContent: s.name }), el('small', { textContent: extra || [s.tipo, demoOf(s) && 'Demo lista', webState(s)[1], mobile(s.phone) ? 'con celular' : s.phone ? 'con teléfono' : '', s.address].filter(Boolean).join(' · ') })), el('small', { textContent: meters(d) }));
 const rubroSelect = (value, id) => { const opt = (value, textContent) => el('option', { value, textContent }); const r = el('select', { id, 'aria-label': 'Rubro' }, opt('belleza', 'Belleza y mascotas'), ...RUBROS.map(x => opt(x.key, x.name)), opt('', 'Todos los rubros')); r.value = value; return r; };
 $('b-pros').onclick = async () => {
   if (!tab('b-pros')) return;
@@ -490,16 +515,17 @@ $('b-pros').onclick = async () => {
   const r = rubroSelect(pros.rubro, 'pros-rubro');
   const w = el('select', { id: 'pros-web', 'aria-label': 'Web' }, ...[['', 'Con o sin web'], ['soc', 'Solo redes'], ['none', 'Sin web conocida'], ['web', 'Con web']].map(([value, textContent]) => el('option', { value, textContent })));
   w.value = pros.web;
+  const q = el('input', { type: 'search', placeholder: 'Buscar por nombre o por lo que hace', 'aria-label': 'Buscar negocio' }); q.oninput = () => list();
   const out = el('div', {}, el('p', { className: 'muted', textContent: 'Buscando negocios de esta zona…' }));
   const list = () => {
-    const { rows, done } = prospects();
+    const all = prospects(), done = all.done, words = plain(q.value).split(/\s+/).filter(Boolean), rows = words.length ? all.rows.filter(([, s]) => { const t = plain(`${s.name} ${s.tipo} ${s.hace} ${s.address}`); return words.every(x => t.includes(x)); }) : all.rows;
     out.replaceChildren(el('p', { className: 'count' }, el('strong', { textContent: rows.length.toLocaleString('es-PE') }), ` por visitar${done ? `, ${done} ya visitados` : ''}`),
       ...rows.slice(0, 60).map(([d, s]) => shopRow(s, d)),
       ...(rows.length > 60 ? [el('p', { className: 'muted', textContent: `Aquí van los 60 primeros. En el mapa están todos.` })] : rows.length ? [] : [el('p', { className: 'muted', textContent: 'No hay negocios así en esta zona. Prueba otro rubro o cambia de distrito.' })]));
     drawShops();
   };
   r.onchange = w.onchange = () => { pros.rubro = r.value; pros.web = w.value; save('pros', pros); list(); };
-  sheet('Prospectos', el('div', { className: 'two' }, r, w), choice('Ordenar', [['best', 'Mejores primero'], ['near', 'Más cerca']], pros.sort, v => { pros.sort = v; save('pros', pros); list(); }), out);
+  sheet('Prospectos', el('button', { className: 'btn wide place', onclick: () => leave() && zones() }, icon('map-pin'), el('span', { textContent: $('zone-name').textContent }), icon('chevron-down')), q, el('div', { className: 'two' }, r, w), choice('Ordenar', [['best', 'Mejores primero'], ['near', 'Más cerca']], pros.sort, v => { pros.sort = v; save('pros', pros); list(); }), out);
   await loadShops(); if (out.isConnected) list();
 };
 
@@ -545,14 +571,14 @@ function contactBox(p, part = 'all') {
 }
 function openShop(s) {
   close(); setFollow(false); showPoint(s, 17);
-  const [k, label] = webState(s), check = !LOCAL && s.web && webCheck(s), facts = el('div', {}, factsBox(s)), [g, gl] = grade(s), r = route?.stops.some(x => x.src === s.src);
-  sheet(s.name, el('p', { className: 'pills' }, el('span', { className: `pill ${g}`, textContent: gl }), el('span', { className: `pill ${k}`, textContent: label }), el('span', { className: 'pill', textContent: rubroBy(s.rubro)?.name || 'Otro' })),
+  const [k, label] = webState(s), check = !LOCAL && s.web && webCheck(s), facts = el('div', {}, factsBox(s)), about = el('div', {}, aboutBox(s)), [g, gl] = grade(s), r = route?.stops.some(x => x.src === s.src);
+  sheet(s.name, el('p', { className: 'pills' }, el('span', { className: `pill ${g}`, textContent: gl }), el('span', { className: `pill ${k}`, textContent: label }), el('span', { className: 'pill', textContent: rubroBy(s.rubro)?.name || 'Otro' })), about,
     el('button', { className: 'main wide', onclick: () => { setPending(s); close(); go(s, 18.6); } }, icon('map-pin'), 'Marcar su casa'),
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(s) }), ...looks(() => s),
       route && !r && !seen().has(s.src) && btn('route', 'Sumar a mi ruta', { onclick: () => { route.stops.push(s); setRoute(route); toast('Agregado al final de tu ruta'); openShop(s); } })),
     contactBox(s), facts, offerBox(s), check, iaBox(s),
     el('p', { className: 'muted', textContent: 'Datos públicos: pueden estar desactualizados y el punto puede estar corrido unos metros.' }));
-  if (check) check.addEventListener('leida', () => facts.replaceChildren(factsBox(s)));
+  if (check) check.addEventListener('leida', () => { facts.replaceChildren(factsBox(s)); about.replaceChildren(aboutBox(s)); });
 }
 const setPending = s => { pending = s; $('pending').hidden = !s; $('pending').replaceChildren(...(s ? [el('span', { textContent: `Toca la casa de ${s.name.slice(0, 40)}` }), icon('x')] : [])); drawShops(); showSync(); };
 $('pending').setAttribute('title', 'Cancelar'); $('pending').onclick = () => setPending(null);
@@ -959,6 +985,7 @@ function form(p, box) {
   const address = el('input', { maxLength: 160, value: p.address || '', placeholder: 'Ej. San José 245' });
   const note = el('textarea', { maxLength: 2000, placeholder: '¿Qué te dijeron?' });
   const email = el('input', { type: 'email', maxLength: 120, value: p.email || '' });
+  const about = el('input', { maxLength: 200, value: p.about || '', placeholder: 'Ej. Funeraria de mascotas' });
   const uses = el('select', {}, ...['', ...new Set([...USES, p.uses].filter(Boolean))].map(t => el('option', { value: t, textContent: t || 'No sé todavía' }))); uses.value = p.uses || '';
   const ideas = el('div');
   const offer = () => {
@@ -984,7 +1011,7 @@ function form(p, box) {
       if (r && r !== reason && /dueño|adelante/.test(r) && !rem.value) when.children[r.includes('dueño') ? 1 : 3].click(); // conviene volver
       reason = r;
     }),
-    cutNote(box), field('Nombre del local', name), box && ideas, field('Rubro', cat), box && field('Notas', note), box && dictate(note), box && preview,
+    cutNote(box), field('Nombre del local', name), field('Qué es o qué hace', about), box && ideas, field('Rubro', cat), box && field('Notas', note), box && dictate(note), box && preview,
     el('div', { className: 'f' }, el('span', { textContent: '¿Cuándo vuelvo?' }), when, rem),
     el('details', { open: !box }, el('summary', { textContent: 'Contacto, sistema y web' }), field('Dueño o persona de contacto', contact), field('¿Qué usa hoy para organizarse?', uses), field('Teléfono', phone), field('Dirección y número', address), field('Correo', email),
       field('Web actual del local', site), field('Webs que le hicimos', made)),
@@ -1000,7 +1027,7 @@ function form(p, box) {
     if (links.includes(null) || links.length > 20) return show('Revisa los enlaces: uno por línea, máximo 20.', made);
     const id = p.id || newId(), now = p.id ? current(p) : p;
     const body = { name: name.value.trim() || cat.value || 'Sin nombre', status, reason, lat: now.lat, lng: now.lng, box: now.box || null, part: now.part ?? 0,
-      website, links, ...(website !== (p.website || '') && { scan: null }), category: cat.value, contact: contact.value.trim(), phone: phone.value.trim(), address: address.value.trim(), email: email.value.trim(), uses: uses.value, src,
+      website, links, ...(website !== (p.website || '') && { scan: null }), category: cat.value, contact: contact.value.trim(), phone: phone.value.trim(), address: address.value.trim(), email: email.value.trim(), uses: uses.value, about: about.value.trim(), src,
       remind_at: rem.value ? new Date(rem.value).getTime() : null, created_at: p.created_at || Date.now() };
     if (box && !saved) mutate('PUT', 'boxes', box.id, { shape: box.shape, parts: box.parts, turn: box.turn, custom: box.custom });
     mutate('PUT', 'places', id, body);
@@ -1023,7 +1050,7 @@ const cutNote = box => box?.parts > 1 && !inBox(box.id).length && el('div', { cl
 const splash = (p, status) => { const e = el('div', { className: `splash ${status}` }, el('i')), m = new maplibregl.Marker({ element: e }).setLngLat(p).addTo(map); setTimeout(() => m.remove(), 1100); navigator.vibrate?.(25); };
 
 const addNote = (place_id, text, status) => mutate('PUT', 'notes', newId(), { place_id, text, status, at: Date.now() });
-const fields = p => ({ name: p.name, status: p.status, reason: p.reason || '', lat: p.lat, lng: p.lng, category: p.category, contact: p.contact, phone: p.phone, address: p.address || '', email: p.email || '', src: p.src || null, remind_at: p.remind_at, created_at: p.created_at, box: p.box || null, part: p.part ?? 0, website: p.website || '', links: p.links || [], uses: p.uses || '' });
+const fields = p => ({ name: p.name, status: p.status, reason: p.reason || '', lat: p.lat, lng: p.lng, category: p.category, contact: p.contact, phone: p.phone, address: p.address || '', email: p.email || '', src: p.src || null, remind_at: p.remind_at, created_at: p.created_at, box: p.box || null, part: p.part ?? 0, website: p.website || '', links: p.links || [], uses: p.uses || '', about: p.about || '' });
 const current = p => data.places.find(x => x.id === p.id) || p;
 
 const webView = s => [
@@ -1053,6 +1080,14 @@ function webCheck(s) {
 }
 
 /* ---------- lo que se sabe del negocio antes de entrar ---------- */
+// Qué es y qué hace: lo que anotó el equipo, lo que dice su propia web y el tipo que traen los datos públicos.
+function aboutBox(p) {
+  const shop = p.created_by ? p.src && shopBy(p.src) : p, web = [p.web, p.website, shop?.web].find(u => u && webNotes[u]?.about), said = (web && webNotes[web].about) || p.scan?.about || '';
+  const [tipo, hace] = shop ? [shop.tipo, shop.hace] : p.created_by ? queEs('', p.name, p.rubro) : ['', ''], own = p.about || '';
+  return el('div', { className: 'about' }, tipo ? el('strong', { textContent: tipo }) : !own && !said ? el('strong', { textContent: 'No sabemos qué hace' }) : null, own ? el('p', { textContent: own }) : hace && el('p', { textContent: hace }),
+    said && said !== own ? el('p', {}, el('span', { className: 'muted', textContent: 'Su web dice: ' }), said) : null,
+    !tipo && !own && !said ? el('p', { textContent: 'Los datos públicos no lo dicen. Míralo en Opiniones, aquí abajo, antes de entrar.' }) : null);
+}
 // p puede ser un negocio público o un local ya visitado. Lo que falta sale como lista de preguntas.
 function factsBox(p) {
   const shop = p.src && p.created_by ? shopBy(p.src) : p, more = shop?.more || {}, web = [p.web, p.website, shop?.web].find(u => u && toLink(u) && !/(facebook|instagram|tiktok)\.com/i.test(u)), w = (web && webNotes[web]) || p.scan || {};
@@ -1079,7 +1114,7 @@ function iaBox(p) {
     o.abrir && el('p', { className: 'say', textContent: o.abrir }), ...[['Ofrécele', o.oportunidades], ['Pregúntale', o.preguntas]].filter(x => x[1].length).flatMap(([k, l]) => [el('h4', { textContent: k }), el('ul', {}, ...l.map(t => el('li', { textContent: t })))]), ...(o.cuidado ? [el('p', {}, el('b', { textContent: 'Cuidado: ' }), o.cuidado)] : []), el('p', { className: 'muted', textContent: 'Lo escribió una IA con datos públicos. Confírmalo en el local.' }));
   const b = btn('sparkles', 'Resumir con IA', { className: 'btn wide', onclick: async () => {
     b.disabled = true; b.lastChild.textContent = 'Leyendo su información…'; const shop = p.src && p.created_by ? shopBy(p.src) : p, web = [p.web, p.website, shop?.web].find(u => u && toLink(u) && !/(facebook|instagram|tiktok)\.com/i.test(u)) || '';
-    try { show(await call('POST', 'api/brief', { name: p.name, rubro: p.rubro, src: p.src || '', address: p.address || '', web, social: p.social || shop?.social || '' })); }
+    try { show(await call('POST', 'api/brief', { name: p.name, rubro: p.rubro, tipo: shop?.tipo || p.tipo || '', src: p.src || '', address: p.address || '', web, social: p.social || shop?.social || '' })); }
     catch (e) { toast(e.code ? e.message : 'No hay conexión'); b.disabled = false; b.lastChild.textContent = 'Resumir con IA'; }
   } });
   box.append(el('h3', { textContent: 'Resumen con IA' }), el('p', { textContent: 'Lee su información y te dice por dónde empezar.' }), b); return box;
@@ -1130,7 +1165,7 @@ function openPlace(id) {
     p.remind_at && el('div', { className: `back${p.remind_at <= Date.now() ? ' late' : ''}` }, el('span', { textContent: `Volver: ${fmt(p.remind_at)}` }),
       el('button', { className: 'btn', textContent: 'Ya volví', onclick: () => { mutate('PUT', 'places', id, { ...fields(data.places.find(x => x.id === id) || p), remind_at: null }); openPlace(id); } })),
     el('div', { className: 'row' }, btn('navigation', 'Cómo llegar', { href: directions(p) }), btn('pencil', 'Editar', { onclick: () => leave() && form(current(p)) })),
-    followCard({ ...p, rubro }), contactBox({ ...p, rubro }),
+    aboutBox({ ...p, rubro }), followCard({ ...p, rubro }), contactBox({ ...p, rubro }),
     f, el('h3', { textContent: 'Historial' }),
     ...(notes.length ? notes.map(n => el('div', { className: 'note' }, el('small', {}, dot(n.status), `${n.author}, ${fmt(n.at)}`), n.text)) : [el('p', { className: 'muted', textContent: `Lo marcó ${p.created_by}, ${fmt(p.created_at)}. Todavía no hay comentarios.` })]),
     factsBox({ ...p, rubro }), photoBox(p), offerBox({ ...p, rubro, web: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? '' : p.website, social: /(facebook|instagram|tiktok)\.com/i.test(p.website) ? p.website : '' }), webBox(p), iaBox({ ...p, rubro }),

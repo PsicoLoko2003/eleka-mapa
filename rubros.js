@@ -19,6 +19,7 @@
     ['spa', 'flower-2', 'Spa', /(^|_)spa$/, /\bspa\b/, reservas, d('cauce')],
     ['salon', 'wand-sparkles', 'Salón de belleza', /beauty_salon|hair_salon|personal_or_beauty_service|tanning_salon/, /peluquer|salon de belleza/, reservas, d('ambar')],
     ['mascotas', 'paw-print', 'Mascotas', /veterinar|pet_groom|animal_or_pet/, /grooming|veterinar/, reservas, d('huellitas')],
+    ['funeraria', 'flower-2', 'Funeraria', /^funeral_service$/, /funerari|cremator|cremaci|velator/, 'Web propia con sus servicios, planes y WhatsApp a toda hora', 'https://service.eleka.me/servicios/sistemas-web-a-medida/'],
     ['hotel', 'bed-double', 'Hotel u hospedaje', /^(hotel|hostel|lodge|lodging|motel|inn|resort|beach_resort|bed_and_breakfast)$/, /\bhotel\b|\bhostal\b|\bhostel\b|hospedaje/, 'HospedaListo: reservas, habitaciones, cuentas y limpieza', m('hospedalisto', 'killa-wasi')],
     ['hospital', 'hospital', 'Hospital', /hospital/, /\bhospital\b/, 'Sistema a medida, chatbot de WhatsApp y lectura de documentos con IA', 'https://service.eleka.me/servicios/sistemas-web-a-medida/'],
     ['consultorio', 'stethoscope', 'Consultorio o clínica', /clinic|doctor|health_care|outpatient|medical_(service|center)|physical_therapy|psycholog|psychotherapy|psychiatry|nutrition_service/, /consultorio|policlinico|\bclinica\b|centro medico/, 'MiConsultorio: citas, historias clínicas y documentos', m('miconsultorio', 'login')],
@@ -40,7 +41,10 @@
   // Primero el tipo oficial; el nombre solo decide cuando el tipo no dice nada útil.
   const loose = new Set(['tienda', 'consultorio', 'salon', 'eventos', 'distribuidora', 'hospital']);
   globalThis.rubroOf = (kind, name) => {
-    const n = plainText(name), a = RUBROS.find(r => r.kind.test(kind)), car = /automotr|\b(auto|car|cars|autos)\b/.test(n), b = RUBROS.find(r => r.words.test(n) && (!car || r.key === 'taller'));
+    const n = plainText(name); if (/funerari|cremator|cremaci|velator/.test(n)) return 'funeraria'; // aunque venga como mascotas
+    if (/cementerio|camposanto/.test(n)) return '';
+    if (/mascota|\bpets?\b|canin[oa]|\bperr/.test(n) && /\bspa\b|groom|peluquer|estetica|barber/.test(n)) return 'mascotas';
+    const a = RUBROS.find(r => r.kind.test(kind)), car = /automotr|\b(auto|car|cars|autos)\b/.test(n), b = RUBROS.find(r => r.words.test(n) && (!car || r.key === 'taller'));
     return (a && !loose.has(a.key) ? a : b || a)?.key || '';
   };
 }
