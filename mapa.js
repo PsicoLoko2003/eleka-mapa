@@ -80,6 +80,11 @@ globalThis.crearMapa = (view) => {
   });
   map.on('styleimagemissing', () => {});
   map.on('error', e => { if (!/40[14]|50[0-9]|Failed to fetch|NetworkError|Load failed/.test(e.error?.message + e.error?.status)) console.error(e.error); });
+  // Modo calle: bordes y colores más fuertes para verse con sol.
+  map.contrast = on => {
+    if (!ready) return map.once('style.load', () => map.contrast(on));
+    for (const [layer, prop, normal, strong] of [['bg', 'background-color', '#eaefe6', '#d3dccd'], ['houses', 'fill-color', '#fffaf0', '#ffffff'], ['houses-l', 'line-color', '#a9ad99', '#4d5a50'], ['houses-l', 'line-width', zoom(16, .5, 20, 1.8), zoom(16, 1, 20, 3)], ['mark', 'fill-opacity', .9, 1], ['mark-l', 'line-width', zoom(16, 1, 20, 3), zoom(16, 2, 20, 5)]]) map.setPaintProperty(layer, prop, on ? strong : normal);
+  };
   // Al entrar con la clave se vuelven a pedir las partes que el servidor había negado.
   map.reloadBase = () => { for (const n of ['roads', 'land', 'names']) if (!globalThis.ELEKA_LOCAL) map.getSource(n)?.setTiles([`${style.sources[n].tiles[0]}?t=${Date.now()}`]); };
   return map;
